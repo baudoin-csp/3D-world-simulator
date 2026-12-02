@@ -1,3 +1,9 @@
+> **About this fork.** This repository starts from
+> [jwang771/3d-world-simulator](https://github.com/jwang771/3d-world-simulator) at commit `e17a08a` (MIT licence; the
+> original README follows unchanged). It adds per-point features from a pretrained point network (VINO or Utonia) to the
+> autoencoder's latent and to the dynamics model. Start with [`docs/feature_fusion/`](docs/feature_fusion/README.md);
+> a layer-by-layer description of the original encoder is in [`docs/encoder/`](docs/encoder/README.md).
+
 # Hybrid Particle-Voxel Dynamics for Multimodal 3D World Simulation
 
 [Jimmy Wang](https://jwang771.github.io)<sup>1,2</sup>, [Yifan Chou](https://yifan-chou.github.io)<sup>3</sup>, [Kaifeng Zhang](https://kywind.github.io)<sup>1</sup>, [Yixuan Wang](https://www.yixuanwang.me/)<sup>4</sup>, [Binghao Huang](https://binghao-huang.github.io)<sup>1</sup>, [Tao Yu](https://www.linkedin.com/in/taoyumit)<sup>5</sup>, [Saleh Nabi](https://www.linkedin.com/in/saleh-nabi-877ba573)<sup>5</sup>, [Yunzhu Li](https://yunzhuli.github.io)<sup>1</sup>
