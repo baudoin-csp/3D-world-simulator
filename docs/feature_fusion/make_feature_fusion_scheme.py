@@ -64,8 +64,8 @@ def draw():
     box(2, 64, *r1, "Point cloud", [r"$p_i = (x, y, z)$,  $c_i = (r, g, b)$  ·  N × 6"])
     box(68, 98, *r1, "Per-point features", [r"$f_i \in \mathbb{R}^{D}$, precomputed in the dataset"], new=True)
     box(2, 64, *r2, "Voxelise", ["mean of (p, c) per fine voxel; grid 8× finer than the latent"])
-    box(68, 98, *r2, "Per-cell mean, offline cache",
-        [r"L2-normalise each $f_i$, then average", "per latent cell (cell-skip binning)", "F: D per occupied cell, fp16"],
+    box(68, 98, *r2, "Per-cell mean",
+        [r"L2-normalise each $f_i$, then average", "per latent cell (cell-skip binning)", "F: D per occupied cell"],
         new=True)
     arrow([(33, r1[1]), (33, r2[0])])
     arrow([(83, r1[1]), (83, r2[0])], new=True)
@@ -108,7 +108,7 @@ def draw():
 
     r7 = (100.5, 110)
     box(2, 64, *r7, "Existing losses", ["occupancy, rgb, classes, tactile, render, consistency × 100"],
-        accent=["consistency loss and latent noise now cover all 8 + k channels"])
+        accent=["latent noise covers all 8 + k channels; consistency stays on the 8"])
     box(68, 98, *r7, "Feature loss", [r"$(1-\cos(\hat g, g)) + \beta\,\|\hat g - g\|^2$",
                                       r"$g = F - \mu$, on cells with points"], new=True)
     arrow([(33, r6[1]), (33, r7[0])])

@@ -34,8 +34,8 @@ These are design decisions. Do not change them without saying why.
 - **The features join at the latent cell, not at the input.** They already encode neighbourhood context; feeding them
   into the fine grid would cost a lot and dominate the 6 input channels.
 - **D-dimensional data lives only at occupied cells.** Never build a dense grid with D channels.
-- **One cache serves as input and target.** The per-cell mean of the unit-normalised point features, computed once
-  offline with the same cell binning as the encoder's cell skip, is both the branch's input and the decoder's target.
+- **One per-cell feature serves as input and target.** The per-cell mean of the unit-normalised point features, with
+  the same cell binning as the encoder's cell skip, is both the branch's input and the decoder's target.
 - **The latent has three groups, each of unit length:** geometry 4, colour 4, feature k. In the baseline, the dynamics
   model is the only place where the feature channels and the geometry and colour channels meet.
 - **The feature loss is computed on centred features** (the dataset mean removed), with a cosine term and a scale term.
@@ -61,8 +61,11 @@ holds seven other AUTOLab setups we do not use). It is already in 3DWS's packed 
 
 What this means for the work:
 
-- **Loader.** Upstream's loader (`datasets/aloha_packed.py`) reads this format, so no new data format is needed. The new
-  work on the data side is the per-point feature lookup, which must line up with the points that loader produces.
+- **Loader.** The data was packed by upstream `9152640`, whose episodes keep masks and labels in side folders. This
+  repository reads self-contained episodes, so the data is converted once with `scripts/consolidate_droid.py` (a
+  wrapper of upstream's `scripts/consolidate_packed.py` for the train/val layout); upstream's loader then reads it
+  unchanged. The features come with their own point cloud per frame (`points/`), in the same world frame and box; the
+  per-cell means are taken over those points, binned like the encoder's cell skip, not over the loader's points.
 - **Task configuration.** Add a task for this setup in `tasks.py`, with the workspace box and grid of `configs/` and
   tactile off. They must match the `args` stored in the starting checkpoints below.
 - **Splits.** Use the dataset's own split: 153 training and 17 validation episodes. It is the split of the starting
@@ -124,7 +127,7 @@ W&B instance (not wandb.ai). Upstream logs only to `metrics.jsonl`; keep that fi
 
 **2. Feature data.** Verify that the features line up with the points.
 - Check that the counts match, and that neighbouring points have far more similar features than random pairs.
-- Build the per-cell cache.
+- Compute the per-cell means (on the fly from the feature files, or cached).
 - Compute the dataset mean feature and a PCA of the centred cell features, to see how many dimensions the features
   really use.
 
@@ -156,7 +159,7 @@ the finer decoder level.
   identical to the autoencoder from step 1.
 - The feature loss sends no gradient into the geometry and colour encoders.
 - Every latent group has unit length.
-- The cached cell means equal the encoder's own per-cell averaging on the same points.
+- The per-cell means equal the encoder's own per-cell averaging on the same points.
 
 ## How to analyse the results
 

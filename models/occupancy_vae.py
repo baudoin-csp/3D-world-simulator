@@ -515,10 +515,15 @@ class OccupancyVAELocal(nn.Module):
         color_branch_channels=None,
         color_branch_rgb_only=False,
         decoder_residual=False,
+        feature_dim=0,
+        feature_k=0,
+        feature_proj=64,
     ):
         super().__init__()
         self.grid_feat_dim = grid_feat_dim
-        self.latent_channels = latent_channels
+        self.base_latent_channels = latent_channels  # geometry + colour channels: the only ones the existing decoder reads
+        self.latent_feat = int(feature_k)  # feature channels (0: no feature branch, the upstream model)
+        self.latent_channels = latent_channels + self.latent_feat
         self.latent_split = int(latent_split)
         self._decoder_kwargs = dict(
             level0_blocks=decoder_level0_blocks,
@@ -556,6 +561,13 @@ class OccupancyVAELocal(nn.Module):
         finest = self.grid_shapes[-1]
         extent = self.bounds_max_world - self.bounds_min_world
         self.register_buffer("spacing_fine", extent / torch.tensor(finest, dtype=torch.float32))
+        if self.latent_feat:
+            from models.feature_branch import FeatureDecoder, FeatureEncoderBranch
+
+            self.feature_dim = int(feature_dim)
+            self.feature_branch = FeatureEncoderBranch(feature_dim, k=feature_k, proj=feature_proj)
+            self.feature_decoder = FeatureDecoder(feature_k, feature_dim)
+            self.register_buffer("feat_mu", torch.zeros(feature_dim))  # dataset mean of the unit-normalised cell features
         print(f"Bottleneck VoxelGrid: {bx}×{by}×{bz} = {bx * by * bz} voxels")
         print(f"Decoder levels: {' → '.join((f'{s[0]}×{s[1]}×{s[2]}' for s in self.grid_shapes))}")
         print(
@@ -574,14 +586,35 @@ class OccupancyVAELocal(nn.Module):
         features = torch.cat([xyz, rgb], dim=-1)
         return (xyz_world.reshape(B * N, 3), features.reshape(B * N, 6))
 
-    def encode(self, xyz, rgb, pos_mean=None, pos_std=None):
+    def encode(self, xyz, rgb, pos_mean=None, pos_std=None, feat_cells=None):
+        """-> (mean, logvar). With the feature branch, ``feat_cells = (cell_b, cell_idx, cell_feat)`` (see
+        models/feature_branch.py) and the outputs carry 8 + k channels: geometry 4, colour 4, feature k."""
         B = xyz.shape[0]
         xyz_world, features = self._prepare_features(xyz, rgb, pos_mean, pos_std)
-        return self.encoder(xyz_world, features, B)
+        mean, logvar = self.encoder(xyz_world, features, B)
+        if not self.latent_feat:
+            return mean, logvar
+        if feat_cells is None:
+            raise ValueError("the feature branch is enabled: pass feat_cells=(cell_b, cell_idx, cell_feat)")
+        fz = self.encode_features(feat_cells, B)
+        return torch.cat([mean, fz.to(mean.dtype)], 1), torch.cat([logvar, torch.zeros_like(fz, dtype=logvar.dtype)], 1)
+
+    def encode_features(self, feat_cells, B):
+        """The k feature channels alone, (B, k, bz, by, bx). They depend on the cell features only."""
+        from models.feature_branch import centred_target
+
+        cell_b, cell_idx, cell_feat = feat_cells
+        bx, by, bz = self.encoder.bottleneck_shape_xyz
+        return self.feature_branch(centred_target(cell_feat, self.feat_mu), cell_b, cell_idx, B, (bz, by, bx))
 
     def decode(self, z, occ_mask_0=None, use_gt_mask=True):
-        decoded = self.conv_decoder(z)
+        decoded = self.conv_decoder(z[:, : self.base_latent_channels])  # the feature channels are never read here
         return self.decoder(decoded, occ_mask_0=occ_mask_0, use_gt_mask=use_gt_mask)
+
+    def decode_features(self, z, cell_b, cell_idx):
+        """Centred feature prediction g_hat (M, D) at the given cells, from the k feature channels only. The
+        reconstructed feature is normalise(g_hat + feat_mu)."""
+        return self.feature_decoder(z[:, self.base_latent_channels :], cell_b, cell_idx)
 
     def extract_point_cloud(self, occ_logits_2, rgb_2, pos_mean=None, pos_std=None, threshold=0.0):
         results = self.decoder.extract_point_cloud(occ_logits_2, rgb_2, self.bounds_min_world, self.spacing_fine, threshold)

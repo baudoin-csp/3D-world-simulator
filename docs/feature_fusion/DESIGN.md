@@ -18,24 +18,25 @@ branch is added to a trained autoencoder, everything that already works stays id
 
 ## Encoder (top half of panel a)
 
-- **Per-cell mean, offline cache.** Each fᵢ is scaled to unit length, then averaged per latent cell with exactly the
-  binning of the existing cell skip (`SpconvEncoder._bottleneck_feat_grid`). The cache stores, for every frame, the
-  occupied cells and their D-dimensional mean. Per-point features are never needed during training: the per-cell means
-  are both the branch's input and the decoder's target.
+- **Per-cell mean.** Each fᵢ is scaled to unit length, then averaged per latent cell with exactly the binning of the
+  existing cell skip (`SpconvEncoder._bottleneck_feat_grid`), over the feature dataset's own points of the frame. The
+  means are computed when a frame is loaded, from the (cell, patch) pairs of its points (`datasets/point_features.py`),
+  so no second copy of the features is stored. The per-cell means are both the branch's input and the decoder's
+  target.
 - **Input projection (learned).** A linear map D → 64 is applied to the occupied cells only. The result is scattered
   into the dense latent grid, with zeros in empty cells. It is trained end to end, and the D channels are never put on
   the full grid.
 - **Feature head.** It reads the projection (64) only. It mirrors the existing geometry head: 1³ convolutions with
   GroupNorm and SiLU, 64 → 64 → 64 → k. It sees nothing from the geometry or colour towers.
-- **k.** Default k = 8; sweep 4, 8 and 16, and compare with the PCA spectrum of the cached features.
+- **k.** Default k = 8; sweep 4, 8 and 16, and compare with the PCA spectrum of the per-cell features.
 
 ## Latent
 
 z = [geometry 4 | colour 4 | feature k]: 8 + k channels per latent cell. `normalize_latent` is generalised to three
-groups (4, 4, k), each scaled to unit length. The training noise and the half-subsample consistency loss cover the new
-channels automatically. Both encodings of a step use the same per-cell feature cache and the feature branch reads
-nothing else, so in this baseline the feature channels are identical in the two encodings and add nothing to the
-consistency loss.
+groups (4, 4, k), each scaled to unit length. The training noise covers the new channels automatically. Both encodings
+of a step use the same per-cell features and the feature branch reads nothing else, so in this baseline the feature
+channels are identical in the two encodings. The half-subsample consistency loss is therefore taken over the geometry
+and colour channels only: averaged over all 8 + k channels, the zeros of the feature channels would lower its weight.
 
 ## Decoder and losses (bottom half of panel a)
 
@@ -44,7 +45,7 @@ consistency loss.
   (k → 64 → 128) give each cell context from its neighbours' feature channels; an MLP 128 → 256 → D then runs at
   occupied cells only, giving ĝ.
 - **Feature target and loss.**
-  - t = the cached per-cell mean, scaled to unit length; μ = mean of t over training cells; g = t − μ.
+  - t = the per-cell mean, scaled to unit length; μ = mean of t over training cells; g = t − μ.
   - L_feat = mean over cells with points of (1 − cos(ĝ, g)) + β‖ĝ − g‖².
   - Centring removes the component that all foundation-model features share, which otherwise makes raw cosines look high
     even for unrelated points. β fixes the scale, so the reconstructed feature is t̂ = normalise(ĝ + μ).
@@ -62,7 +63,7 @@ consistency loss.
   place where the feature channels and the geometry and colour channels interact.
 - **Loss weights.** `weighted_mse` weights every channel equally, so the feature group would take k/(8 + k) of the loss.
   Add one weight per group, starting with a low feature weight.
-- **Latents.** Re-export the latents with the feature cache and the three-group normalisation. The file format is
+- **Latents.** Re-export the latents with the per-cell features and the three-group normalisation. The file format is
   already channel-agnostic. Every direct call to the existing decoder must slice `z[:, :8]`.
 - **Reading features out of a rollout.** Run the feature decoder on predicted latents at cells the geometry decoder
   predicts as occupied.

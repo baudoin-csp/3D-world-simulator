@@ -37,6 +37,11 @@ class LatentSeqDataset(Dataset):
         for ei, fp in enumerate(self.files):
             with h5py.File(fp, "r") as f:
                 self.action_dim = int(f["action"].shape[1])
+                C = int(f.attrs["z_shape"][0])
+                groups = tuple(int(v) for v in f.attrs.get("latent_groups", (C - 4, 4, 0)))
+                if getattr(self, "latent_groups", groups) != groups:
+                    raise ValueError(f"{fp}: latent_groups {groups} differ from {self.latent_groups}")
+                self.latent_groups = groups
                 self.index += [(ei, s) for s in range(max(0, n_frames(f) - seq_len + 1))]
         self.action_mean = None if action_mean is None else np.asarray(action_mean, np.float32)
         self.action_std = None if action_std is None else np.asarray(action_std, np.float32)

@@ -12,6 +12,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import h5video  # noqa: E402
 from datasets.aloha_packed import AlohaPackedPCDataset
+from datasets.point_features import PointFeatures
 from models.build import load_vae, normalize_latent
 from models.tactile import fire_color
 
@@ -30,10 +31,16 @@ def rasterize_obj(pts, is_obj, bmin, bext, grid):
 
 
 @torch.no_grad()
-def encode_frame(model, pts, rgb, pm, ps, device):
+def encode_frame(model, pts, rgb, pm, ps, device, cells=None):
+    """Normalised latent of one frame, float16 (C, bz, by, bx). ``cells`` = (cell_idx, cell_feat) for the feature branch."""
     xyz = torch.from_numpy(((pts - np.asarray(pm, np.float32)) / np.asarray(ps, np.float32))[None]).to(device)
-    mean, _ = model.encode(xyz, torch.from_numpy(rgb[None]).to(device), pos_mean=pm, pos_std=ps)
-    return normalize_latent(mean, model.latent_split).to(torch.float16).cpu().numpy()[0]
+    fc = None
+    if cells is not None:
+        idx = torch.from_numpy(cells[0]).to(device).long()
+        fc = (torch.zeros_like(idx), idx, torch.from_numpy(cells[1]).to(device))
+    mean, _ = model.encode(xyz, torch.from_numpy(rgb[None]).to(device), pos_mean=pm, pos_std=ps, feat_cells=fc)
+    feat = getattr(model, "latent_feat", 0)
+    return normalize_latent(mean, model.latent_split, feat=feat).to(torch.float16).cpu().numpy()[0]
 
 
 def mode_fp16(x):
@@ -62,7 +69,7 @@ def tactile_cells(model, z, device, batch=16):
     for s in range(0, T, batch):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             o = model.decoder(
-                model.conv_decoder(torch.from_numpy(z[s : s + batch].astype(np.float32)).to(device)),
+                model.conv_decoder(torch.from_numpy(z[s : s + batch, : model.base_latent_channels].astype(np.float32)).to(device)),
                 occ_mask_0=None,
                 use_gt_mask=False,
             )
@@ -81,6 +88,7 @@ def main():
     p.add_argument("--episodes", type=int, nargs="*", default=None)
     p.add_argument("--max-frames", type=int, default=None)
     p.add_argument("--epid-offset", type=int, default=0)
+    p.add_argument("--features-root", default=None, help="feature dataset, needed when the checkpoint has a feature branch")
     a = p.parse_args()
     device = "cuda"
     ck = torch.load(a.vae_ckpt, map_location=device, weights_only=False)
@@ -92,6 +100,11 @@ def main():
     tactile = any(k.startswith("tactile_particle_head.") for k in ck["model_state_dict"])
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    pf, fcfg = None, c.get("feat")
+    if getattr(model, "latent_feat", 0):
+        if not a.features_root:
+            raise SystemExit("this checkpoint has a feature branch: pass --features-root")
+        pf = PointFeatures(a.features_root, fcfg["model"], fcfg["zoom"], bmin, bmin + bext, grid)
     ds = AlohaPackedPCDataset(a.packed_dir, n_points=None, use_sor_filter=False)
     frames_of = defaultdict(list)
     for gi, (ei, t) in enumerate(ds.index):
@@ -131,7 +144,8 @@ def main():
                     S = np.concatenate([S, np.repeat(S[on], 3)])
                 pts = np.concatenate([pts, X])
                 rgb = np.concatenate([rgb, fire_color(torch.from_numpy(S)).numpy().astype(np.float32) * 2 - 1])
-            zs.append(encode_frame(model, pts, rgb, pm, ps, device))
+            cells = pf.frame(meta["ep_id"], t)[:2] if pf is not None else None
+            zs.append(encode_frame(model, pts, rgb, pm, ps, device, cells))
         z = np.stack(zs)
         tmp = f"{path}.tmp"
         with h5py.File(tmp, "w") as g:
@@ -150,8 +164,13 @@ def main():
                     pos_mean=np.asarray(pm, np.float32),
                     pos_std=np.asarray(ps, np.float32),
                     bbox=np.asarray(meta["bbox"], np.float32),
+                    latent_groups=np.asarray(
+                        [model.base_latent_channels - model.latent_split, model.latent_split, getattr(model, "latent_feat", 0)]
+                    ),
                 )
             )
+            if fcfg:
+                g.attrs["feature_model"], g.attrs["feature_zoom"] = str(fcfg["model"]), int(fcfg["zoom"])
         os.replace(tmp, path)
         print(f"{path.name}: {T} frames", flush=True)
 

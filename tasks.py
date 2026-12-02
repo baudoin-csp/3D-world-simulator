@@ -35,4 +35,15 @@ TASKS = {
         wrist_cams=[],
         tactile=False,
     ),
+    # DROID, AUTOLab "put the orange cup in the black bowl" (research-cvg/droid-3dws-autolab, droid_autolab_cup_in_bowl).
+    # Box and grid from the dataset's scene config (box_world, grid); camera 2 is the wrist camera.
+    "droid_cup_bowl": dict(
+        datasets=["droid_autolab_cup_in_bowl"],
+        grid=(64, 64, 32),
+        x_range=(-0.3027, 0.3027),
+        y_range=(-0.3281, 0.3281),
+        z_range=(-0.09, 0.36),
+        wrist_cams=[2],
+        tactile=False,
+    ),
 }

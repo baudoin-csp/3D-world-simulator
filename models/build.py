@@ -4,7 +4,11 @@ from models.particle_vae import ParticleVAE, extend_occ_heads
 from models.tactile import TactileParticleHead
 
 
-def make_vae(grid, x_range, y_range, z_range):
+def make_vae(grid, x_range, y_range, z_range, feat=None):
+    """The autoencoder. ``feat`` adds the feature branch: a dict with ``dim`` (D, the feature size of VINO or Utonia),
+    ``k`` (feature latent channels) and optionally ``proj`` (width of the input projection, default 64). None builds the
+    upstream model, unchanged."""
+    feat = feat or {}
     return ParticleVAE(
         in_channels=6,
         encoder_channels=(16, 32, 64),
@@ -28,6 +32,9 @@ def make_vae(grid, x_range, y_range, z_range):
         color_branch_channels=None,
         color_branch_rgb_only=True,
         decoder_residual=True,
+        feature_dim=int(feat.get("dim", 0)),
+        feature_k=int(feat.get("k", 0)),
+        feature_proj=int(feat.get("proj", 64)),
     )
 
 
@@ -41,7 +48,7 @@ def load_vae(ckpt, device):
     a = ckpt["args"]
     state = ckpt["model_state_dict"]
     grid = a["grid"] if "grid" in a else (a["nx"], a["ny"], a["nz"])
-    model = make_vae(grid, a["x_range"], a["y_range"], a["z_range"])
+    model = make_vae(grid, a["x_range"], a["y_range"], a["z_range"], feat=a.get("feat"))
     if any(".occ_head_" in k and v.shape[0] == 5 for k, v in state.items()):
         extend_occ_heads(model.decoder)
     if any(k.startswith("tactile_particle_head.") for k in state):
@@ -50,9 +57,11 @@ def load_vae(ckpt, device):
     return model.to(device).eval()
 
 
-def normalize_latent(mean, split=4):
+def normalize_latent(mean, split=4, feat=0):
+    """Scale each latent group to unit length per cell: geometry (C - split - feat), colour (split) and, when ``feat``
+    > 0, the feature group (feat). With ``feat=0`` this is the upstream function."""
     outs, c0 = [], 0
-    for g in (mean.shape[1] - split, split):
+    for g in (mean.shape[1] - split - feat, split) + ((feat,) if feat else ()):
         m = mean[:, c0 : c0 + g]
         B, C, D, H, W = m.shape
         f = m.reshape(B, C, -1)

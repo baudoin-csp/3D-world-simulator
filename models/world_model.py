@@ -111,11 +111,13 @@ class WorldModel:
         a = dk["args"]
         self.n_hist = int(a["n_history"])
         self.hist_noise = float(a.get("infer_hist_noise", 0.1))
-        self.dyn = CoarseDynamics3D(
-            latent_channels=8, action_dim=14, n_history=self.n_hist, n_future=1, width=a.get("dim", 56), action_emb_dim=128,
+        dyn_state = {k.replace("_orig_mod.", ""): v for k, v in dk["model_state_dict"].items()}
+        self.dyn = CoarseDynamics3D(  # channel count from the checkpoint: 8, or 8 + k with the feature branch
+            latent_channels=int(dyn_state["out.weight"].shape[0]), action_dim=int(a.get("action_dim", 14)), n_history=self.n_hist,
+            n_future=1, width=a.get("dim", 56), action_emb_dim=128,
             n_levels=a.get("n_levels", 3), film=a.get("film", True),
         ).to(device).eval()
-        self.dyn.load_state_dict({k.replace("_orig_mod.", ""): v for k, v in dk["model_state_dict"].items()})
+        self.dyn.load_state_dict(dyn_state)
         self.amean = np.asarray(dk["action_mean"], np.float32)
         self.astd = np.maximum(np.asarray(dk["action_std"], np.float32), 1e-9)
         self.scan = None
@@ -184,11 +186,24 @@ class WorldModel:
         coarse features (``coarse``) the kinematic arm model reads."""
         z = torch.as_tensor(z, device=self.device, dtype=torch.float32)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.bf16):
-            coarse = self.vae.conv_decoder(z[None])
+            coarse = self.vae.conv_decoder(z[None, : self.vae.base_latent_channels])  # geometry and colour channels only
             if self.sparse is not None:
                 return dict(self.sparse(coarse), coarse=coarse)
             out = self.vae.decoder(coarse, occ_mask_0=None, use_gt_mask=False)
         return dict(out, feat_2=self.features["feat_2"], coarse=coarse)
+
+    @torch.no_grad()
+    def decode_features(self, z, occ_logits_0=None):
+        """Features of one latent (feature branch only): (cell_idx (M,), features (M, D)), unit length, at the latent cells the
+        geometry decoder predicts occupied (level-0 logit > 0). ``occ_logits_0`` saves a second decode when already at hand."""
+        if not getattr(self.vae, "latent_feat", 0):
+            raise RuntimeError("this autoencoder has no feature branch")
+        z = torch.as_tensor(z, device=self.device, dtype=torch.float32)
+        if occ_logits_0 is None:
+            occ_logits_0 = self.decode_cells(z)["scene_occ_0"]
+        idx = torch.nonzero(occ_logits_0.reshape(-1) > 0).squeeze(1)
+        g = self.vae.decode_features(z[None], torch.zeros_like(idx), idx).float()
+        return idx, torch.nn.functional.normalize(g + self.vae.feat_mu, dim=-1)
 
     def _isolated(self, xyz, m, cell=0.02, frac=0.03, iters=40):
         """Members of mask ``m`` in a small detached piece: connected components of the occupied 2 cm cells; pieces with fewer
