@@ -11,6 +11,7 @@
 set -euo pipefail
 source "${REPO:-$HOME/feature-3dws}/jobs/euler/env.sh"
 nvidia-smi
+python -m pytest -q tests/test_feature_branch.py -p no:cacheprovider   # includes the GPU-only gradient test
 AE=$CK/ae_run_a/run/checkpoints DYN=$CK/dyn_100pct/run/checkpoints
 python scripts/eval_feature_ae.py --task $TASK --data-root "$DATA" --out "$EVAL/ref_ae" \
     --run ref_latest=$AE/latest.pth --run ref_best=$AE/best.pth --wandb-group ref-check
