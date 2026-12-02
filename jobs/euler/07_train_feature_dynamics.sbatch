@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=f3d-fdyn
 #SBATCH --account=ls_polle
-#SBATCH --gpus=a100_80gb:1
+#SBATCH --gpus=a100-pcie-40gb:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem-per-cpu=8G
 #SBATCH --time=24:00:00

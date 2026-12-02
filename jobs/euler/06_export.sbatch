@@ -4,7 +4,7 @@
 #SBATCH --gpus=rtx_4090:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem-per-cpu=8G
-#SBATCH --time=12:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=/cluster/home/bcoispeau/jobs/logs/%x-%j.out
 # Latent sequences of every train and val episode with a frozen autoencoder: NAME=<run> (CKPT defaults to its best.pth).
 set -euo pipefail
