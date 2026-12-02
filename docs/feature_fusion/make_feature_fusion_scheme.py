@@ -10,7 +10,7 @@ import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Rectangle
 
-W, H = 103, 134
+W, H = 103, 136
 INK, MUTED = "#1F2328", "#6B7280"
 EX_FILL, EX_EDGE = "#F1F2F4", "#8A9099"
 NEW_FILL, NEW_EDGE, NEW_TXT = "#FDEBDD", "#C8561B", "#9A3F0E"
@@ -53,12 +53,12 @@ def draw():
     ax.text(1.0, 2.2, "a", fontsize=10, fontweight="bold", va="center")
     ax.text(4.0, 2.2, "Baseline: the feature branch runs beside the geometry and colour paths and shares only the latent grid",
             fontsize=9, va="center")
-    for i, (lab, new) in enumerate([("existing", False), ("new", True)]):
-        x = 4.0 + 14 * i
+    for i, (lab, new) in enumerate([("trained, frozen", False), ("new, trained", True)]):
+        x = 4.0 + 16 * i
         ax.add_patch(FancyBboxPatch((x, 4.7), 3.2, 1.8, boxstyle="round,pad=0,rounding_size=0.4",
                                     fc=NEW_FILL if new else EX_FILL, ec=NEW_EDGE if new else EX_EDGE, lw=1.0))
         ax.text(x + 4.2, 5.6, lab, fontsize=7, va="center")
-    ax.text(34.0, 5.6, "D: feature dimension of VINO or Utonia", fontsize=7, color=MUTED, va="center")
+    ax.text(40.0, 5.6, "D: feature dimension of VINO or Utonia", fontsize=7, color=MUTED, va="center")
 
     r1, r2, r3, r4 = (8.5, 16.5), (19.5, 29.5), (33, 46.5), (53, 66.5)
     box(2, 64, *r1, "Point cloud", [r"$p_i = (x, y, z)$,  $c_i = (r, g, b)$  ·  N × 6"])
@@ -108,7 +108,7 @@ def draw():
 
     r7 = (100.5, 110)
     box(2, 64, *r7, "Existing losses", ["occupancy, rgb, classes, tactile, render, consistency × 100"],
-        accent=["latent noise covers all 8 + k channels; consistency stays on the 8"])
+        accent=["not used: geometry and colour stay exactly the trained model's"])
     box(68, 98, *r7, "Feature loss", [r"$(1-\cos(\hat g, g)) + \beta\,\|\hat g - g\|^2$",
                                       r"$g = F - \mu$, on cells with points"], new=True)
     arrow([(33, r6[1]), (33, r7[0])])
@@ -118,15 +118,17 @@ def draw():
 
     # ---------------- panel b: dynamics
     ax.text(1.0, 115.0, "b", fontsize=10, fontweight="bold", va="center")
-    ax.text(4.0, 115.0, "The dynamics model changes only its channel count and loss weights", fontsize=9, va="center")
-    rb = (118.5, 131.5)
-    box(2, 40, *rb, "Dynamics model", ["CoarseDynamics3D", "T latent frames + actions", "→ next latent frame"])
-    box(44, 98, *rb, "Changes for C = 8 + k channels",
-        ["first block: T·(C + 9) input channels; output conv → C",
-         "loss: one weight per group (geometry, colour, feature)",
-         "WorldModel: latent_channels from the checkpoint",
-         "geometry decoder keeps reading z[:, :8]"], new=True)
-    arrow([(40, 125), (44, 125)])
+    ax.text(4.0, 115.0, "The trained dynamics model keeps predicting geometry and colour; a second model predicts the features",
+            fontsize=9, va="center")
+    rb = (118.5, 133.5)
+    box(2, 40, *rb, "Dynamics model (dyn_100pct)", ["CoarseDynamics3D, 8 channels", "history of 8 frames + actions",
+                                                   "→ geometry and colour of the next frame"])
+    box(44, 98, *rb, "Feature dynamics model",
+        ["CoarseDynamics3D, 8 + k channels, started from dyn_100pct widened",
+         "reads the 8 + k history, the actions, and the next geometry",
+         "and colour predicted on the left (noise in the feature slot)",
+         "→ the k feature channels of the next frame; loss on those only"], new=True)
+    arrow([(40, 126), (44, 126)])
     return fig
 
 

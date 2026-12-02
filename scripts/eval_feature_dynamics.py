@@ -1,5 +1,9 @@
 """Evaluate dynamics models by open-loop rollouts on the validation latents (question 5 of AGENT_INSTRUCTIONS.md).
 
+A model is a latent folder, a dynamics checkpoint and the autoencoder that made the latents; for the feature model,
+also the feature dynamics checkpoint (train_feature_dynamics.py): then geometry and colour come from the (frozen)
+dynamics checkpoint and the features from the feature model, rolled out together.
+
 For every model given with --model, from fixed start frames of every validation episode: seed with the true history,
 replay the recorded actions for --horizon steps, and score every step h (h / 15 s) against:
 - the true latent of that frame: MSE per latent group (geometry, colour, feature);
@@ -13,7 +17,7 @@ with the true features of the last frame at the same cells.
 
     python scripts/eval_feature_dynamics.py --task droid_cup_bowl --features-root $FEAT --out eval/dyn \\
         --model reference=$LAT/ref/val,$CK/dyn_100pct/run/checkpoints/latest.pth,$CK/ae_run_a/run/checkpoints/latest.pth \\
-        --model vino7_k8=$LAT/vino7_k8/val,runs/dyn_vino7_k8/checkpoints/best.pth,runs/vino7_k8/checkpoints/best.pth
+        --model vino7_k8=$LAT/vino7_k8/val,$CK/dyn_100pct/run/checkpoints/latest.pth,runs/vino7_k8/checkpoints/best.pth,runs/fdyn_vino7_k8/checkpoints/best.pth
 
 Results: <out>/<model>.json (per step and per start), <out>/summary.json, <out>/summary.md and one W&B run.
 """
@@ -36,6 +40,7 @@ from models.build import load_vae  # noqa: E402
 from models.dynamics_coarse3d import CoarseDynamics3D  # noqa: E402
 from tasks import TASKS  # noqa: E402
 from train_dynamics import group_slices, predict  # noqa: E402
+from train_feature_dynamics import joint_predict  # noqa: E402
 import wandb_run  # noqa: E402
 
 FPS = 15.0
@@ -90,9 +95,10 @@ class Steps:
 
 
 @torch.no_grad()
-def evaluate(name, latent_dir, dyn_path, ae_path, a, ctx):
+def evaluate(name, latent_dir, dyn_path, ae_path, a, ctx, feat_dyn_path=None):
     device = ctx["device"]
     dyn, dck = load_dyn(dyn_path, device)
+    fdyn = load_dyn(feat_dyn_path, device)[0] if feat_dyn_path else None
     ae = load_vae(torch.load(ae_path, map_location="cpu", weights_only=False), device)
     has_feat = bool(getattr(ae, "latent_feat", 0))
     pf = ctx["pf"] if has_feat else None
@@ -114,7 +120,9 @@ def evaluate(name, latent_dir, dyn_path, ae_path, a, ctx):
             g = tuple(int(v) for v in f.attrs.get("latent_groups", (z_all.shape[1] - 4, 4, 0)))
         if groups is None:
             groups = g
-        assert g == groups and z_all.shape[1] == dyn.C, f"{fp}: latent groups {g}, dynamics expects {dyn.C} channels"
+        expect = (dyn.C, fdyn.C) if fdyn is not None else (dyn.C,)
+        ok = (g[0] + g[1], z_all.shape[1]) == expect if fdyn is not None else z_all.shape[1] == dyn.C
+        assert g == groups and ok, f"{fp}: latent groups {g}, dynamics models expect {expect} channels"
         sl = group_slices(groups)
         T = z_all.shape[0]
         last = T - a.horizon - 1
@@ -144,7 +152,10 @@ def evaluate(name, latent_dir, dyn_path, ae_path, a, ctx):
             for h in range(1, a.horizon + 1):
                 t = s0 + h
                 with torch.autocast("cuda", dtype=torch.bfloat16):
-                    pred = predict(dyn, z_hist, act[None, t - n_hist : t], act[None, t : t + 1])
+                    if fdyn is not None:
+                        pred = joint_predict(dyn, fdyn, z_hist, act[None, t - n_hist : t], act[None, t : t + 1], groups[0] + groups[1])
+                    else:
+                        pred = predict(dyn, z_hist, act[None, t - n_hist : t], act[None, t : t + 1])
                 pred = pred.float()
                 z_hist = torch.cat([z_hist, pred], 1)[:, -n_hist:]
                 zp, zt = pred[0, 0], z_all[t]
@@ -215,7 +226,7 @@ def evaluate(name, latent_dir, dyn_path, ae_path, a, ctx):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--task", default="droid_cup_bowl", choices=sorted(TASKS))
-    p.add_argument("--model", action="append", required=True, metavar="NAME=LATENT_DIR,DYN_CKPT,AE_CKPT")
+    p.add_argument("--model", action="append", required=True, metavar="NAME=LATENT_DIR,DYN_CKPT,AE_CKPT[,FEATURE_DYN_CKPT]")
     p.add_argument("--features-root", default=None)
     p.add_argument("--horizon", type=int, default=10)
     p.add_argument("--starts-per-episode", type=int, default=6)
@@ -227,11 +238,11 @@ def main():
     models = []
     for spec in a.model:
         name, rest = spec.split("=", 1)
-        lat, dyn, ae = rest.split(",")
-        models.append((name, lat, dyn, ae))
+        parts = rest.split(",")
+        models.append((name, *parts[:3], parts[3] if len(parts) > 3 else None))
     pf = None
     feats = {}
-    for name, _, _, ae in models:
+    for name, _, _, ae, _ in models:
         c = torch.load(ae, map_location="cpu", weights_only=False)["args"].get("feat")
         if c:
             feats[(c["model"], int(c["zoom"]))] = name
@@ -245,8 +256,8 @@ def main():
     ctx = dict(device="cuda", pf=pf)
     run = wandb_run.Run(a, vars(a), out, "eval")
     results, tables = {}, {}
-    for name, lat, dyn, ae in models:
-        results[name], tables[name] = evaluate(name, lat, dyn, ae, a, ctx)
+    for name, lat, dyn, ae, fdyn in models:
+        results[name], tables[name] = evaluate(name, lat, dyn, ae, a, ctx, fdyn)
     for h in range(1, a.horizon + 1):  # one W&B step per horizon step, every model in it
         row = {"horizon_s": h / FPS}
         for name, table in tables.items():

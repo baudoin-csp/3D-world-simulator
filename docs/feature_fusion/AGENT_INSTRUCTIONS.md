@@ -36,8 +36,10 @@ These are design decisions. Do not change them without saying why.
 - **D-dimensional data lives only at occupied cells.** Never build a dense grid with D channels.
 - **One per-cell feature serves as input and target.** The per-cell mean of the unit-normalised point features, with
   the same cell binning as the encoder's cell skip, is both the branch's input and the decoder's target.
-- **The latent has three groups, each of unit length:** geometry 4, colour 4, feature k. In the baseline, the dynamics
-  model is the only place where the feature channels and the geometry and colour channels meet.
+- **The latent has three groups, each of unit length:** geometry 4, colour 4, feature k. In the baseline, the feature
+  dynamics model is the only place where the feature channels and the geometry and colour channels meet.
+- **What was trained stays frozen.** The trained autoencoder and dynamics model are not trained further: only the
+  feature branch, the feature decoder and a separate feature dynamics model are trained.
 - **The feature loss is computed on centred features** (the dataset mean removed), with a cosine term and a scale term.
   Always report it against the references below, because raw cosines between foundation-model features are high even
   for unrelated points.
@@ -110,7 +112,7 @@ Log every run to Weights & Biases, project
 W&B instance (not wandb.ai). Upstream logs only to `metrics.jsonl`; keep that file and add W&B next to it.
 - **What to log:** the full configuration and git commit, each loss term, the learning rate, throughput and GPU memory,
   the evaluation metrics, and a few reconstructions or rollouts of fixed validation frames.
-- **Naming:** name and tag runs by stage (reference check, control, feature autoencoder, dynamics, ablation), so that each
+- **Naming:** name and tag runs by stage (reference check, feature autoencoder, feature dynamics, ablation), so that each
   comparison in this file is one W&B view.
 - **Keys:** never put a key or token in the repository; log in through the environment.
 
@@ -121,8 +123,8 @@ W&B instance (not wandb.ai). Upstream logs only to `metrics.jsonl`; keep that fi
 - Re-run their evaluation on the 17 validation episodes and compare with the model-card numbers. Look at reconstructions
   and rollouts.
 - Find out which autoencoder file (`best.pth` or `latest.pth`) matches the latents `dyn_100pct` was trained on.
-- If they load and the numbers hold, `ae_run_a` is the step-1 autoencoder: the reference, the starting point of step 3
-  and the source of the control. `dyn_100pct` is the reference dynamics model. If not, stop and ask; the fallback is to
+- If they load and the numbers hold, `ae_run_a` is the step-1 autoencoder: the reference and the frozen base of step 3.
+  `dyn_100pct` is the reference dynamics model and the frozen geometry model of step 5. If not, stop and ask; the fallback is to
   train the reference autoencoder with this repository's code.
 
 **2. Feature data.** Verify that the features line up with the points.
@@ -133,21 +135,17 @@ W&B instance (not wandb.ai). Upstream logs only to `metrics.jsonl`; keep that fi
 
 **3. Feature autoencoder.**
 - Add the branch, the feature decoder and the loss.
-- Warm-start from step 1, with the new parts freshly initialised.
-- Fine-tune everything, with a higher learning rate for the new parts.
-- Run a control fine-tune from the same checkpoint with the branch off, so that the effect of extra training and the
-  effect of the branch can be told apart.
-- Set the feature loss weight from the logged loss terms, so that it is a fair but not dominant share of the total, and
-  report the value.
+- Load everything else from step 1 and freeze it; train only the new parts, on the feature loss.
+- No control run is needed: the geometry and colour paths do not change.
 
 **4. Export.** Encode every frame of every episode with the frozen feature autoencoder. This gives one latent sequence
-per episode. If the reference dynamics model has to be retrained (step 5), export the step-1 autoencoder's latents too.
+per episode. Their geometry and colour channels are those of the step-1 autoencoder.
 
 **5. Dynamics.**
-- Train the dynamics model on the feature latents, with one loss weight per latent group, starting with a low weight
-  for the feature group.
-- Compare with `dyn_100pct`. If the training code or recipe differs from the one it was trained with, also retrain the
-  reference on the step-1 latents with exactly the feature model's recipe, so that the comparison is fair.
+- Keep `dyn_100pct` frozen for geometry and colour.
+- Train a separate feature dynamics model on the feature latents: it reads the full history, the actions and the
+  geometry and colour `dyn_100pct` predicts for the next frame, and predicts the feature channels.
+- Train and evaluate by rolling both models out together.
 
 **6. Ablations,** once the main path works: k ∈ {4, 8, 16}; with or without the scale term; predicting features at
 the finer decoder level.
@@ -165,9 +163,8 @@ the finer decoder level.
 
 Answer these questions on the 17 validation episodes, always on one fixed list of frames, and log every number to W&B.
 
-1. **Does the branch cost anything?** Nothing is shared, so it should not; check it anyway against the control.
-   Compare occupancy precision, recall and F1, colour error, cup/bowl and gripper IoU, and rendering quality if those
-   losses run.
+1. **Does the branch cost anything?** The base is frozen, so geometry and colour must be identical to the reference.
+   Check it once (occupancy precision, recall and F1, colour error, cup/bowl and gripper IoU, rendering quality).
 2. **How much of the features survives the bottleneck?** Report the centred cosine per cell against three references:
    - predicting the dataset mean;
    - the best linear compression to k dimensions (PCA);
@@ -181,18 +178,18 @@ Answer these questions on the 17 validation episodes, always on one fixed list o
    features themselves.
 5. **Does the dynamics model predict the features?** Over the rollout horizon, report:
    - the latent error per group;
-   - geometry accuracy, against the reference dynamics model;
+   - geometry accuracy, which must equal the reference dynamics model's;
    - feature cosine on cells that move (the cup) and on static cells, against repeating the last frame.
 6. **Which k is enough?** Plot the answers to 1 and 2 against k.
 
-Also report the training cost (time per iteration and GPU memory), with and without the branch.
+Also report the training cost (time per iteration and GPU memory).
 
 ## Numbers worth keeping in mind
 
 - **Latent:** 8 + k channels per cell; k = 8 to start.
 - **Size:** the new modules add about 0.5M parameters, mostly in the feature decoder, next to the encoder's 1.33M.
-- **Dynamics:** the first block of the dynamics model grows from T·17 to T·(17 + k) input channels, where T is history
-  plus one; the rest is unchanged.
+- **Dynamics:** the feature dynamics model is `dyn_100pct`'s architecture with 8 + k channels: its first block takes
+  T·(17 + k) input channels instead of T·17, where T is history plus one.
 
 ## When to stop and ask
 
@@ -200,7 +197,7 @@ Stop and ask in any of these cases:
 - the features cannot be shown to line up with the points;
 - the dataset lacks something this plan relies on (actions, camera calibration or images for rendering, masks);
 - the starting checkpoints do not load, or fall clearly short of their model card, in step 1;
-- the branch makes geometry or colour clearly worse than the control and no fix within these principles helps.
+- geometry or colour differ from the reference after adding the branch (they must not).
 
 Report decisions as you make them, with a short reason: in particular which checkpoint files you started from, the
 loss weights, k and the history length.

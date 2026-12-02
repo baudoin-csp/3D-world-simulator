@@ -8,6 +8,10 @@ way. The training procedure is in [`TRAINING_PROCEDURE.md`](TRAINING_PROCEDURE.m
 - **Code base:** stay on upstream `e17a08a`. The DROID data, packed by `9152640` with side folders, is converted once
   with `scripts/consolidate_droid.py` (upstream's per-episode conversion, for a train/val layout).
 - **Features:** VINO first, zoom 7× (`vino/zoom_7`); Utonia later with the same code (`--feature-model utonia`).
+- **Frozen base:** only the feature branch and the feature decoder are trained (`scripts/train_feature_ae.py`); the
+  trained autoencoder is loaded and frozen. No control run is needed.
+- **Dynamics:** `dyn_100pct` stays frozen for geometry and colour; a separate feature dynamics model predicts the feature
+  channels (`scripts/train_feature_dynamics.py`).
 - **Alignment:** the per-cell means use the feature dataset's own points (`points/episode_NNN.h5`), binned into latent
   cells, not the points the 3DWS loader lifts from depth. Both clouds are in the same world frame and box;
   `scripts/feature_stats.py --check-alignment` measures how well they agree.
@@ -40,26 +44,36 @@ files).
 
 ## Training and export
 
-- `scripts/train_vae.py`: `--init-from` warm start (strict except for the new modules; the head and background bank are
+- `scripts/train_feature_ae.py`: trains the branch and the feature decoder alone on top of a frozen autoencoder
+  (`--init-from`). A step reads cell features only: branch → unit length + latent noise → feature decoder → loss. The
+  checkpoint is a full autoencoder checkpoint (frozen weights, head and background of the starting model, plus the
+  branch); the script checks after each epoch that no frozen tensor moved.
+- `scripts/train_feature_dynamics.py`: the feature dynamics model (8 + k channels, started from `dyn_100pct` widened)
+  next to the frozen `dyn_100pct`. Its future slot holds the geometry and colour `dyn_100pct` predicts for the next
+  frame; its loss covers the feature channels only; both models are rolled out together in training, validation and
+  `eval_feature_dynamics.py` (`joint_predict`).
+- `scripts/train_vae.py` (for training the whole model with the branch, not used in the plan): `--init-from` warm start (strict except for the new modules; the head and background bank are
   loaded too; the normalisation of the checkpoint is kept), a separate learning rate for the new modules (`--lr-new`),
   the feature loss with a linear ramp of λ over `--feat-ramp-epochs`, per-term loss logging, W&B.
 - `scripts/export_latents.py`: encodes with the feature cells; latent files carry `latent_groups` (4, 4, k).
-- `scripts/train_dynamics.py`: `--group-weights` (one loss weight per group; all ones is upstream's loss),
+- `scripts/train_dynamics.py` (not used in the plan): `--group-weights` (one loss weight per group; all ones is upstream's loss),
   validation MSE per group, `--init-expand` (start from an 8-channel dynamics model: its weights go to the geometry and
   colour channels, the feature channels start fresh), W&B.
 - `wandb_run.py`: optional W&B logging; host and key from the environment only.
 
 Choices made in the code, beyond the design:
 
-- **Consistency loss on 8 channels.** The feature channels are identical in the two encodings of a step (same feature
+- **Consistency loss on 8 channels** (`train_vae.py` only). The feature channels are identical in the two encodings of a step (same feature
   cells). Averaged over 8 + k channels their zeros would cut this term's weight by (8 + k)/8, so it is computed on the
   geometry and colour channels only, exactly as upstream computes it.
 - **Empty cells.** The feature group of an empty cell is the head's output for a zero input: one constant unit vector.
   (Upstream's colour group is zero there.)
 - **Loss terms in upstream's order,** so that with the branch off the loss is bit for bit upstream's.
 - **`--feat-max-cells`** (60,000) caps the cells per step in the feature loss; a frame has about 5,000.
-- **Dynamics group weights default to all ones** in the script (upstream's loss); the job template sets the feature
-  weight.
+- **Feature dynamics actions** use `dyn_100pct`'s action normalisation, so both models see the same inputs.
+- **Environment on Euler:** upstream's versions (torch 2.11 cu128, spconv-cu126 2.3.8, gsplat 1.5.3 built with
+  `cuda/12.8.0`) in `$HOME/venvs/feature3dws`. Jobs ask for A100 or RTX 4090 GPUs: the spconv wheels have no kernels
+  for the Blackwell cards (`rtx_pro_*`).
 
 ## Data preparation, checks and evaluation
 

@@ -8,7 +8,7 @@
 # Features (points + VINO zoom 7, about 115 GB) and the two starting checkpoints. Needs your HF token in the environment.
 # $SCRATCH files older than 15 days are purged: download close to use.
 set -euo pipefail
-source "$REPO/jobs/euler/env.sh"
+source "${REPO:-$HOME/feature-3dws}/jobs/euler/env.sh"
 python - <<'PY'
 import os
 from huggingface_hub import snapshot_download

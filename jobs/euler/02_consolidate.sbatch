@@ -7,5 +7,5 @@
 #SBATCH --output=/cluster/home/bcoispeau/jobs/logs/%x-%j.out
 # Self-contained episodes for this code base (e17a08a) from the downloaded data (built at 9152640). Nothing in SRC_DATA changes.
 set -euo pipefail
-source "$REPO/jobs/euler/env.sh"
+source "${REPO:-$HOME/feature-3dws}/jobs/euler/env.sh"
 python scripts/consolidate_droid.py --root "$SRC_DATA" --out "$DATA/droid_autolab_cup_in_bowl" --workers 16 --verify
