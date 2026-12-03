@@ -5,6 +5,7 @@ from the environment (``wandb login --host <host>`` once, or WANDB_API_KEY and W
 repository. Without the ``wandb`` package, or with ``--no-wandb`` / WANDB_MODE=disabled, every call is a no-op and the
 scripts still write their metrics.jsonl.
 """
+import uuid
 import os
 import subprocess
 from pathlib import Path
@@ -74,7 +75,7 @@ def _run_id(out_dir):
         return f.read_text().strip()
     import wandb
 
-    rid = wandb.util.generate_id()
+    rid = uuid.uuid4().hex[:8]
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(rid)
     return rid
