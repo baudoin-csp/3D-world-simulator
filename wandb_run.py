@@ -73,8 +73,6 @@ def _run_id(out_dir):
     f = Path(out_dir) / "wandb_run_id.txt"
     if f.exists():
         return f.read_text().strip()
-    import wandb
-
     rid = uuid.uuid4().hex[:8]
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(rid)
