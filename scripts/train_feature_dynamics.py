@@ -137,7 +137,7 @@ def main():
         raise SystemExit(f"latent groups {groups} / {val_ds.latent_groups} do not fit a geometry model of {geo.C} channels")
     train_loader = DataLoader(train_ds, batch_size=a.batch_size, shuffle=True, num_workers=a.num_workers, pin_memory=True, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=a.batch_size, shuffle=False, num_workers=a.num_workers, drop_last=True)
-    raw = build(C, train_ds.action_dim, n_hist).to(device)
+    raw = build(C, train_ds.action_dim, n_hist)  # on the CPU until the widened weights are copied in
     if a.init_expand and not a.resume:
         old = torch.load(a.init_expand, map_location="cpu", weights_only=False)["model_state_dict"]
         state, loaded, skipped = expand_state(old, raw.state_dict(), int(old["out.weight"].shape[0]), C, raw.T)
@@ -145,6 +145,7 @@ def main():
             raise SystemExit(f"--init-expand: tensors not mapped: {skipped}")
         raw.load_state_dict(state)
         print(f"init-expand: {len(loaded)} tensors from {a.init_expand}", flush=True)
+    raw = raw.to(device)
     model = torch.compile(raw)
     opt = torch.optim.AdamW(raw.parameters(), lr=a.lr, weight_decay=0.0001)
     start, best = 0, float("inf")
