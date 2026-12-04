@@ -211,7 +211,8 @@ def main():
                   action_mean=amean, action_std=astd,
                   args=dict(vars(a), latent_groups=list(groups), role="feature", geo_model=str(a.geo_model)))
         torch.save(ck, out / "checkpoints" / "latest.pth")
-        if val < best:
+        # the validation rollout gets longer with the curriculum, so only epochs at the final length compete for best
+        if max_ar == a.ar_schedule[-1] and val < best:
             best = ck["best_val"] = val
             torch.save(ck, out / "checkpoints" / "best.pth")
         if (epoch + 1) % a.save_interval == 0:
