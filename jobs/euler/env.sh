@@ -2,6 +2,7 @@
 # Nothing secret lives here: the W&B key and the Hugging Face token come from your own environment (~/.bashrc or
 # `wandb login --host ...`, `huggingface-cli login`), never from the repository.
 module load stack/2024-06 gcc/12.2.0 cuda/12.8.0 2>/dev/null || true   # nvcc 12.8 for gsplat's first-use build (torch cu128)
+module load eth_proxy 2>/dev/null || true   # compute nodes reach the internet (HF, W&B) only through the ETH proxy
 
 export REPO=${REPO:-$HOME/feature-3dws}                       # this repository (code in $HOME)
 export VENV=${VENV:-$HOME/venvs/feature3dws}                  # python env (00_setup.sh); in $HOME, safe from the scratch purge

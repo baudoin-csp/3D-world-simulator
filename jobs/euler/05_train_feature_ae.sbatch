@@ -4,11 +4,11 @@
 #SBATCH --gpus=rtx_4090:1
 #SBATCH --cpus-per-task=12
 #SBATCH --mem-per-cpu=6G
-#SBATCH --time=24:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=/cluster/home/bcoispeau/jobs/logs/%x-%j.out
 # Feature branch only, on top of the frozen step-1 autoencoder. NAME, K (default vino7_k8, 8); INIT: the step-1 file.
 #   sbatch --export=ALL,NAME=vino7_k8,K=8 jobs/euler/05_train_feature_ae.sbatch
-# A job that hits the time limit is continued with RESUME=1 (same NAME).
+# 4-hour jobs start much sooner on ls_polle; a job that hits the limit is continued with RESUME=1 (same NAME).
 set -euo pipefail
 source "${REPO:-$HOME/feature-3dws}/jobs/euler/env.sh"
 NAME=${NAME:-vino7_k8} K=${K:-8} BETA=${BETA:-1.0} EPOCHS=${EPOCHS:-40} ITERS=${ITERS:-1000} SEED=${SEED:-0}

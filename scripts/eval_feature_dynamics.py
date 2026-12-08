@@ -177,8 +177,12 @@ def evaluate(name, latent_dir, dyn_path, ae_path, a, ctx, feat_dyn_path=None):
                     mu = ae.feat_mu.float()
                     gg = tt - mu
                     cb = torch.zeros_like(idx)
+                    zf = pred[:, 0]
+                    if a.renorm_feat:  # predicted feature channels back to unit length, as the decoder was trained on
+                        zf = zf.clone()
+                        zf[:, groups[0] + groups[1] :] = F.normalize(zf[:, groups[0] + groups[1] :], dim=1, eps=1e-8)
                     variants = {
-                        "pred": ae.decode_features(pred[:, 0], cb, idx).float(),
+                        "pred": ae.decode_features(zf, cb, idx).float(),
                         "persist_latent": ae.decode_features(z_last.float(), cb, idx).float(),
                         "ae_recon": ae.decode_features(zt[None].float(), cb, idx).float(),
                     }
@@ -230,6 +234,7 @@ def main():
     p.add_argument("--features-root", default=None)
     p.add_argument("--horizon", type=int, default=10)
     p.add_argument("--starts-per-episode", type=int, default=6)
+    p.add_argument("--renorm-feat", action="store_true", help="rescale predicted feature channels to unit length before decoding")
     p.add_argument("--out", required=True)
     wandb_run.add_args(p)
     a = p.parse_args()

@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=f3d-eval
 #SBATCH --account=ls_polle
-#SBATCH --gpus=a100_80gb:1
+#SBATCH --gpus=a100-pcie-40gb:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem-per-cpu=8G
-#SBATCH --time=12:00:00
+#SBATCH --time=04:00:00
 #SBATCH --output=/cluster/home/bcoispeau/jobs/logs/%x-%j.out
 # Questions 1-6 on the fixed validation frames: the reference and the feature model (AE, then dynamics).
 set -euo pipefail
