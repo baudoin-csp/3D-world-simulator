@@ -451,7 +451,8 @@ def main():
         if not (a.features_root and a.feature_stats):
             raise SystemExit("--feat-k > 0 needs --features-root and --feature-stats")
         pf = PointFeatures(a.features_root, a.feature_model, a.feature_zoom, bounds[0], bounds[1], T["grid"])
-        feat_cfg = dict(dim=pf.dim, k=a.feat_k, proj=a.feat_proj, model=a.feature_model, zoom=a.feature_zoom)
+        feat_cfg = dict(dim=pf.dim, k=a.feat_k, proj=a.feat_proj, model=a.feature_model, zoom=a.feature_zoom,
+                        fixed_empty=True)
         train_ds, val_ds = WithFeatureCells(train_ds, pf), WithFeatureCells(val_ds, pf)
     init_ck = torch.load(a.init_from, map_location="cpu", weights_only=False) if a.init_from else None
     norm = Path(a.norm_params) if a.norm_params else out / "norm_params.npz"

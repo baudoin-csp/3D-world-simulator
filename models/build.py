@@ -6,7 +6,8 @@ from models.tactile import TactileParticleHead
 
 def make_vae(grid, x_range, y_range, z_range, feat=None):
     """The autoencoder. ``feat`` adds the feature branch: a dict with ``dim`` (D, the feature size of VINO or Utonia),
-    ``k`` (feature latent channels) and optionally ``proj`` (width of the input projection, default 64). None builds the
+    ``k`` (feature latent channels) and optionally ``proj`` (width of the input projection, default 64) and ``fixed_empty``
+    (one constant feature code in all empty cells; default False, as in checkpoints that lack the key). None builds the
     upstream model, unchanged."""
     feat = feat or {}
     return ParticleVAE(
@@ -35,6 +36,7 @@ def make_vae(grid, x_range, y_range, z_range, feat=None):
         feature_dim=int(feat.get("dim", 0)),
         feature_k=int(feat.get("k", 0)),
         feature_proj=int(feat.get("proj", 64)),
+        feature_fixed_empty=bool(feat.get("fixed_empty", False)),
     )
 
 

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -68,33 +68,76 @@ def joint_predict(geo, feat, z_hist, act_hist, act_next, base, hist_noise=INFER_
     return torch.cat([g, f[:, :, base:].to(g.dtype)], 2)
 
 
+def select_val_indices(ds, n_windows):
+    """Pick up to ``n_windows`` indices spread evenly across every episode of ``ds`` and across each episode's starts."""
+    by_ep = {}
+    for idx, (ei, _) in enumerate(ds.index):
+        by_ep.setdefault(ei, []).append(idx)
+    eps = sorted(by_ep)
+    if not eps:
+        return []
+    if sum(len(by_ep[e]) for e in eps) <= n_windows:
+        return [idx for e in eps for idx in by_ep[e]]
+    counts = {e: 0 for e in eps}
+    rem = n_windows
+    while rem > 0:
+        avail = [e for e in eps if counts[e] < len(by_ep[e])]
+        if not avail:
+            break
+        q = max(1, rem // len(avail))
+        for e in avail:
+            if rem == 0:
+                break
+            add = min(q, len(by_ep[e]) - counts[e], rem)
+            counts[e] += add
+            rem -= add
+    out = []
+    for e in eps:
+        idxs, k = by_ep[e], counts[e]
+        if k == 0:
+            continue
+        pos = np.linspace(0, len(idxs) - 1, k).round().astype(int)
+        out.extend(idxs[int(p)] for p in pos)
+    return out
+
+
 @torch.no_grad()
-def validate(geo, feat, loader, n_hist, max_ar, val_iters, device, base):
+def validate(geo, feat, loader, n_hist, max_ar, val_iters, device, base, val_seed=0):
     feat.eval()
+    use_cuda = torch.cuda.is_available() and str(device).startswith("cuda")
+    cpu_state = torch.random.get_rng_state()
+    cuda_state = torch.cuda.get_rng_state(device) if use_cuda else None
+    torch.manual_seed(val_seed)
     s = dict(feat=0.0, geo=0.0, col=0.0, feat_last=0.0, persist_feat=0.0)
     n = n_last = 0
-    for bi, batch in enumerate(loader):
-        if bi >= val_iters:
-            break
-        z, act = batch["z_seq"].to(device), batch["actions"].to(device)
-        z_hist = z[:, :n_hist]
-        last = z[:, n_hist - 1, base:]
-        for step in range(1 + max_ar):
-            t = n_hist + step
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                pred = joint_predict(geo, feat, z_hist, act[:, t - n_hist : t], act[:, t : t + 1], base)
-            pred = pred.float()
-            sq = (pred[:, 0] - z[:, t]) ** 2
-            s["feat"] += sq[:, base:].mean().item()
-            s["geo"] += sq[:, : base - 4].mean().item()
-            s["col"] += sq[:, base - 4 : base].mean().item()
-            s["persist_feat"] += ((last - z[:, t, base:]) ** 2).mean().item()
-            n += 1
-            if step == max_ar:
-                s["feat_last"] += sq[:, base:].mean().item()
-                n_last += 1
-            z_hist = torch.cat([z_hist, pred], 1)[:, -n_hist:]
-    feat.train()
+    try:
+        for bi, batch in enumerate(loader):
+            if bi >= val_iters:
+                break
+            z, act = batch["z_seq"].to(device), batch["actions"].to(device)
+            B = z.shape[0]
+            z_hist = z[:, :n_hist]
+            last = z[:, n_hist - 1, base:]
+            for step in range(1 + max_ar):
+                t = n_hist + step
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_cuda):
+                    pred = joint_predict(geo, feat, z_hist, act[:, t - n_hist : t], act[:, t : t + 1], base)
+                pred = pred.float()
+                sq = (pred[:, 0] - z[:, t]) ** 2
+                s["feat"] += sq[:, base:].mean().item() * B
+                s["geo"] += sq[:, : base - 4].mean().item() * B
+                s["col"] += sq[:, base - 4 : base].mean().item() * B
+                s["persist_feat"] += ((last - z[:, t, base:]) ** 2).mean().item() * B
+                n += B
+                if step == max_ar:
+                    s["feat_last"] += sq[:, base:].mean().item() * B
+                    n_last += B
+                z_hist = torch.cat([z_hist, pred], 1)[:, -n_hist:]
+    finally:
+        torch.random.set_rng_state(cpu_state)
+        if cuda_state is not None:
+            torch.cuda.set_rng_state(cuda_state, device)
+        feat.train()
     return {k: v / max(n_last if k.endswith("_last") else n, 1) for k, v in s.items()}
 
 
@@ -128,15 +171,18 @@ def main():
     n_hist = a.n_history
     if geo.T - 1 != n_hist:
         raise SystemExit(f"the geometry model uses {geo.T - 1} history frames, not {n_hist}")
-    seq_len = n_hist + 1 + max(a.ar_schedule)
+    val_max_ar = max(a.ar_schedule)
+    seq_len = n_hist + 1 + val_max_ar
     train_ds = LatentSeqDataset(a.latent_dir, seq_len, action_mean=amean, action_std=astd)
     val_ds = LatentSeqDataset(a.val_latent_dir, seq_len, action_mean=amean, action_std=astd)
     groups = train_ds.latent_groups
     base, C = groups[0] + groups[1], sum(groups)
     if groups[2] == 0 or base != geo.C or val_ds.latent_groups != groups:
         raise SystemExit(f"latent groups {groups} / {val_ds.latent_groups} do not fit a geometry model of {geo.C} channels")
+    val_idx = select_val_indices(val_ds, a.val_iters * a.batch_size)
+    n_val_eps = len({val_ds.index[i][0] for i in val_idx})
     train_loader = DataLoader(train_ds, batch_size=a.batch_size, shuffle=True, num_workers=a.num_workers, pin_memory=True, drop_last=True)
-    val_loader = DataLoader(val_ds, batch_size=a.batch_size, shuffle=False, num_workers=a.num_workers, drop_last=True)
+    val_loader = DataLoader(Subset(val_ds, val_idx), batch_size=a.batch_size, shuffle=False, num_workers=a.num_workers, drop_last=False)
     raw = build(C, train_ds.action_dim, n_hist)  # on the CPU until the widened weights are copied in
     if a.init_expand and not a.resume:
         old = torch.load(a.init_expand, map_location="cpu", weights_only=False)["model_state_dict"]
@@ -156,8 +202,12 @@ def main():
         start, best = ck["epoch"] + 1, ck["best_val"]
     cw = torch.cat([torch.zeros(base), torch.ones(C - base)]).to(device)  # loss on the feature channels only
     print(f"latent groups {groups}; feature model of {sum(p_.numel() for p_ in raw.parameters()):,} parameters; "
-          f"geometry model frozen ({a.geo_model})", flush=True)
-    run = wandb_run.Run(a, dict(vars(a), latent_groups=list(groups)), out, "feature_dynamics")
+          f"geometry model frozen ({a.geo_model}); val {len(val_idx)} windows across {n_val_eps} episodes "
+          f"at max_ar={val_max_ar} (H={1 + val_max_ar})", flush=True)
+    run = wandb_run.Run(
+        a, dict(vars(a), latent_groups=list(groups), val_max_ar=val_max_ar, val_windows=len(val_idx), val_episodes=n_val_eps),
+        out, "feature_dynamics",
+    )
     for epoch in range(start, a.ar_schedule_epochs[-1]):
         model.train()
         max_ar = next((ar for end, ar in zip(a.ar_schedule_epochs, a.ar_schedule) if epoch < end), a.ar_schedule[-1])
@@ -191,7 +241,7 @@ def main():
             torch.nn.utils.clip_grad_norm_(raw.parameters(), 10.0)
             opt.step()
         train_s = time.time() - t0
-        vs = validate(geo, raw, val_loader, n_hist, max_ar, a.val_iters, device, base)
+        vs = validate(geo, raw, val_loader, n_hist, val_max_ar, a.val_iters, device, base, val_seed=a.seed)
         val = vs["feat"]
         print(f"[ep {epoch}] ar {max_ar} train {total / a.iters:.5f} val feat {val:.5f} (last {vs['feat_last']:.5f}, "
               f"repeat last frame {vs['persist_feat']:.5f}; geo {vs['geo']:.5f} col {vs['col']:.5f}) "
@@ -211,8 +261,7 @@ def main():
                   action_mean=amean, action_std=astd,
                   args=dict(vars(a), latent_groups=list(groups), role="feature", geo_model=str(a.geo_model)))
         torch.save(ck, out / "checkpoints" / "latest.pth")
-        # the validation rollout gets longer with the curriculum, so only epochs at the final length compete for best
-        if max_ar == a.ar_schedule[-1] and val < best:
+        if val < best:
             best = ck["best_val"] = val
             torch.save(ck, out / "checkpoints" / "best.pth")
         if (epoch + 1) % a.save_interval == 0:

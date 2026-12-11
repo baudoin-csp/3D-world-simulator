@@ -15,7 +15,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import spconv.pytorch.conv as spconv_conv
 import torch
+
+# spconv's CUDA build picks an algorithm that only runs on the GPU; these tests run on the CPU, so use the native one
+spconv_conv.CPU_ONLY_BUILD = True
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -313,6 +317,28 @@ def test_feature_round_trip(models, frame, tmp_path):
         cb, ci, _ = frame[5]
         assert torch.equal(fm.decode_features(z0, cb, ci), loaded.decode_features(z1, cb, ci))
     assert torch.equal(loaded.feat_mu, fm.feat_mu)
+
+
+def test_fixed_empty_code(models, frame):
+    """With fixed_empty, empty cells hold the same constant unit vector whatever the frame, in every item of a batch, and
+    occupied cells are those of the same weights without the option. Without the key, the old behaviour is kept."""
+    _, old = models
+    new = build(dict(dim=D, k=K, fixed_empty=True))
+    new.load_state_dict(old.state_dict(), strict=True)  # the option adds no weights
+    assert new.feature_branch.fixed_empty and not old.feature_branch.fixed_empty
+    _, ci, cf = frame[5]
+    n = len(ci) // 3
+    cells = (torch.cat([torch.zeros(len(ci)), torch.ones(n)]).long(), torch.cat([ci, ci[:n]]), torch.cat([cf, -cf[:n]]))
+    with torch.no_grad():
+        z_new, z_old = (normalize_latent(torch.cat([torch.ones(2, 8, *m.encode_features(cells, 2).shape[2:]),
+                                                    m.encode_features(cells, 2)], 1), 4, feat=K)[:, 8:].flatten(2) for m in (new, old))
+    for b, idx in enumerate((ci, ci[:n])):
+        empty = torch.ones(z_new.shape[2], dtype=torch.bool)
+        empty[idx] = False
+        assert empty.any()
+        assert torch.allclose(z_new[b][:, empty], torch.tensor(K**-0.5), atol=1e-6)
+        assert torch.equal(z_new[b][:, idx], z_old[b][:, idx])
+    assert torch.allclose(z_new.norm(dim=1), torch.ones(2, z_new.shape[2]), atol=1e-5)
 
 
 # ------------------------------------------------------------------------------------------------------------- dynamics

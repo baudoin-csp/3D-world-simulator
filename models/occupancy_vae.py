@@ -518,6 +518,7 @@ class OccupancyVAELocal(nn.Module):
         feature_dim=0,
         feature_k=0,
         feature_proj=64,
+        feature_fixed_empty=False,
     ):
         super().__init__()
         self.grid_feat_dim = grid_feat_dim
@@ -565,7 +566,7 @@ class OccupancyVAELocal(nn.Module):
             from models.feature_branch import FeatureDecoder, FeatureEncoderBranch
 
             self.feature_dim = int(feature_dim)
-            self.feature_branch = FeatureEncoderBranch(feature_dim, k=feature_k, proj=feature_proj)
+            self.feature_branch = FeatureEncoderBranch(feature_dim, k=feature_k, proj=feature_proj, fixed_empty=feature_fixed_empty)
             self.feature_decoder = FeatureDecoder(feature_k, feature_dim)
             self.register_buffer("feat_mu", torch.zeros(feature_dim))  # dataset mean of the unit-normalised cell features
         print(f"Bottleneck VoxelGrid: {bx}×{by}×{bz} = {bx * by * bz} voxels")

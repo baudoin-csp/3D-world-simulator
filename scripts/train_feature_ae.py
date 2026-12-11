@@ -142,7 +142,8 @@ def main():
 
     pf = PointFeatures(a.features_root, a.feature_model, a.feature_zoom, lo, hi, T_["grid"])
     splits = split_episodes(a.split_root)
-    feat_cfg = dict(dim=pf.dim, k=a.feat_k, proj=a.feat_proj, model=a.feature_model, zoom=a.feature_zoom)
+    feat_cfg = dict(dim=pf.dim, k=a.feat_k, proj=a.feat_proj, model=a.feature_model, zoom=a.feature_zoom,
+                    fixed_empty=True)
 
     init_ck = torch.load(a.init_from, map_location="cpu", weights_only=False)
     model = make_vae(T_["grid"], T_["x_range"], T_["y_range"], T_["z_range"], feat=feat_cfg).to(device)
@@ -175,6 +176,8 @@ def main():
     start, best = 0, float("inf")
     if a.resume:
         ck = torch.load(a.resume, map_location="cpu", weights_only=False)
+        if bool(ck["args"]["feat"].get("fixed_empty", False)) != feat_cfg["fixed_empty"]:
+            raise SystemExit("--resume: this run was trained without the fixed empty-cell code; start a new run")
         model.load_state_dict(ck["model_state_dict"])
         opt.load_state_dict(ck["optimizer_state_dict"])
         sched.load_state_dict(ck["scheduler_state_dict"])

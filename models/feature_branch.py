@@ -9,6 +9,7 @@ Cells are given as three tensors of equal length M:
     cell_idx  (M,) long   flat index into the latent grid, (iz * by + iy) * bx + ix, as SpconvEncoder._bottleneck_feat_grid
     cell_feat (M, D)      input feature of the cell (see `centred_target`)
 """
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -36,11 +37,15 @@ class FeatureEncoderBranch(nn.Module):
 
     A learned linear projection D -> ``proj`` runs at occupied cells only (the D channels are never put on the grid), then
     1x1x1 convolutions with GroupNorm and SiLU, as in the existing geometry head: proj -> hidden -> hidden -> k.
+
+    ``fixed_empty``: every empty cell gets the same constant unit vector, (1, ..., 1) / sqrt(k), in every frame. Without it
+    (checkpoints trained before the option existed) empty cells get the head's output for a zero input, which changes from
+    frame to frame through the GroupNorm statistics and which the feature decoder is very sensitive to.
     """
 
-    def __init__(self, dim, k=8, proj=64, hidden=64):
+    def __init__(self, dim, k=8, proj=64, hidden=64, fixed_empty=False):
         super().__init__()
-        self.dim, self.k = int(dim), int(k)
+        self.dim, self.k, self.fixed_empty = int(dim), int(k), bool(fixed_empty)
         self.proj = nn.Linear(dim, proj, bias=False)
         self.head = nn.Sequential(
             nn.Conv3d(proj, hidden, 1, bias=False),
@@ -53,7 +58,11 @@ class FeatureEncoderBranch(nn.Module):
         )
 
     def forward(self, g, cell_b, cell_idx, B, grid_zyx):
-        return self.head(scatter_cells(self.proj(g), cell_b, cell_idx, B, grid_zyx))
+        z = self.head(scatter_cells(self.proj(g), cell_b, cell_idx, B, grid_zyx))
+        if self.fixed_empty:
+            occupied = scatter_cells(z.new_ones(len(cell_idx), 1), cell_b, cell_idx, B, grid_zyx) > 0
+            z = torch.where(occupied, z, z.new_tensor(self.k**-0.5))
+        return z
 
 
 class FeatureDecoder(nn.Module):

@@ -1,81 +1,121 @@
 # Feature fusion (Option B): design
 
-Goal: add per-point features fᵢ ∈ ℝᴰ to the autoencoder, so that the latent carries them and the model can predict a
-**D-dimensional feature vector per latent cell**. D is the feature dimension of VINO or Utonia, which are run offline
-for every frame of every episode. The trained autoencoder and dynamics model stay exactly as they are, frozen: only the
-new feature branch and feature decoder are trained, and a separate feature dynamics model learns to predict the new
-channels.
+Goal: carry per-point features $f_i \in \mathbb{R}^D$ in the latent, so that the model can predict a **$D$-dimensional
+feature vector per latent cell**. $D$ is the feature dimension of VINO or Utonia, which are run offline for every frame
+of every episode.
+
+We add a feature branch and a feature decoder to the trained autoencoder (panel a), and a separate dynamics model for
+the new channels (panel b). The existing models are frozen, and the new autoencoder parts have no connection to them
+other than sharing the latent grid.
 
 ![Feature fusion scheme](feature_fusion_scheme.png)
 
-Grey boxes are the current model (upstream `jwang771/3d-world-simulator` at `e17a08a`); orange boxes are new. The figure is
-drawn by [`make_feature_fusion_scheme.py`](make_feature_fusion_scheme.py). The training plan, the dataset and what to
-check are in [`AGENT_INSTRUCTIONS.md`](AGENT_INSTRUCTIONS.md).
+Orange boxes are new; grey boxes are the existing model (`jwang771/3d-world-simulator` at `e17a08a`). The figure is drawn
+by [`make_feature_fusion_scheme.py`](make_feature_fusion_scheme.py). The training plan, the dataset and what to check are
+in [`AGENT_INSTRUCTIONS.md`](AGENT_INSTRUCTIONS.md).
 
-The idea is to add a third branch next to the geometry and colour towers. It gets its own channel group in the latent
-and has its own decoder and target. **The model is a no-fusion baseline:** the feature branch shares only the latent grid
-with the geometry and colour paths. No geometry or colour information flows into it, and none of it flows out. When the
-branch is added to a trained autoencoder, everything that already works stays identical.
+## Autoencoder (panel a)
 
-## Encoder (top half of panel a)
+A cell is *occupied* if it contains at least one point.
 
-- **Per-cell mean.** Each fᵢ is scaled to unit length, then averaged per latent cell with exactly the binning of the
-  existing cell skip (`SpconvEncoder._bottleneck_feat_grid`), over the feature dataset's own points of the frame. The
-  means are computed when a frame is loaded, from the (cell, patch) pairs of its points (`datasets/point_features.py`),
-  so no second copy of the features is stored. The per-cell means are both the branch's input and the decoder's
-  target.
-- **Input projection (learned).** A linear map D → 64 is applied to the occupied cells only. The result is scattered
-  into the dense latent grid, with zeros in empty cells. It is trained end to end, and the D channels are never put on
-  the full grid.
-- **Feature head.** It reads the projection (64) only. It mirrors the existing geometry head: 1³ convolutions with
-  GroupNorm and SiLU, 64 → 64 → 64 → k. It sees nothing from the geometry or colour towers.
-- **k.** Default k = 8; sweep 4, 8 and 16, and compare with the PCA spectrum of the per-cell features.
+### Feature branch
 
-## Latent
+- **Per-cell mean and centring.** Each $f_i$ is scaled to unit length (divided by its norm, $f_i / \lVert f_i \rVert$,
+  which keeps only its direction). The vectors of all points in a cell are averaged into one vector $m_c$, re-normalised
+  to its direction $t_c = m_c / \lVert m_c \rVert$, and centred by subtracting the fixed training mean $\mu$ (defined
+  below), giving $g_c = t_c - \mu$. This centred vector $g_c$ is both the input of the branch and what the decoder learns
+  to reconstruct.
+- **Input projection.** A learned linear map $D \to 64$, applied to occupied cells only. The result is placed in the dense
+  latent grid, with zeros in empty cells.
+- **Feature head.** $1 \times 1 \times 1$ convolutions with GroupNorm and SiLU, $64 \to 64 \to 64 \to k$.
+- **Empty cells.** All empty cells get the same constant unit vector, $(1, \dots, 1) / \sqrt{k}$, in every frame. Otherwise
+  their code would drift from frame to frame, and the dynamics model would have to predict that drift.
+- **Output.** $k$ channels per latent cell, scaled to unit length and appended to the existing 8. Default $k = 8$.
 
-z = [geometry 4 | colour 4 | feature k]: 8 + k channels per latent cell. `normalize_latent` is generalised to three
-groups (4, 4, k), each scaled to unit length. The geometry and colour channels are those of the trained, frozen
-autoencoder.
+### Feature decoder
 
-## Training (panel a)
+It reads the $k$ feature channels only. Two $3 \times 3 \times 3$ convolutions on the dense latent grid
+($k \to 64 \to 128$) give each cell context from its neighbours. An MLP $128 \to 256 \to D$ then runs at occupied cells
+only and outputs $\hat{g}$, the prediction of the target $g$ below.
 
-Only the feature branch and the feature decoder are trained, on the feature loss alone, with the latent noise of
-upstream's training on the feature channels (`scripts/train_feature_ae.py`). Everything else is loaded from the trained
-autoencoder and frozen, so the geometry and colour channels and every output of the existing decoder stay exactly as
-they were. Since the branch reads only per-cell features and the feature decoder only the feature channels, a training
-step needs no point cloud, no sparse convolution and no rendering. (`scripts/train_vae.py --feat-k` can also train the
-whole model with the branch; then the half-subsample consistency loss stays on the geometry and colour channels, whose
-weight the identical feature channels would otherwise dilute.)
+### Target and loss
 
-## Decoder and losses (bottom half of panel a)
+For each occupied cell $c$, let $t_c = m_c / \lVert m_c \rVert$ be the direction of its mean feature.
+Before training, we compute a single $D$-dimensional vector $\mu$ by averaging these directions over sampled training frames.
+For the VINO run, we take 12 evenly spaced frames from each of the 153 training episodes, giving $153 \times 12 = 1{,}836$ frames.
 
-- **Existing decoder: unchanged.** It reads the geometry and colour channels only, `z[:, :8]`.
-- **Feature decoder (new).** It reads the k feature channels only. Two 3³ convolutions on the dense latent grid
-  (k → 64 → 128) give each cell context from its neighbours' feature channels; an MLP 128 → 256 → D then runs at
-  occupied cells only, giving ĝ.
-- **Feature target and loss.**
-  - t = the per-cell mean, scaled to unit length; μ = mean of t over training cells; g = t − μ.
-  - L_feat = mean over cells with points of (1 − cos(ĝ, g)) + β‖ĝ − g‖².
-  - Centring removes the component that all foundation-model features share, which otherwise makes raw cosines look high
-    even for unrelated points. β fixes the scale, so the reconstructed feature is t̂ = normalise(ĝ + μ).
-- **Why the groups stay separate.** The feature branch and the geometry and colour paths have no connection in either
-  direction, so the feature loss sends no gradient into the geometry and colour encoders, and the existing decoder never
-  reads the feature channels.
-- **Size.** About 0.5M new parameters, most of them in the feature decoder, next to the encoder's 1.33M.
+Let $\mathcal{O}_f$ be the set of occupied cells in sampled frame $f$, and $t_{f,c}$ the direction for cell $c$ in that
+frame. Counting the occupied cells in each frame and adding those counts gives $M$, the number of directions in the mean.
+
+$$
+M = \sum_{f=1}^{1{,}836} |\mathcal{O}_f| = 9{,}474{,}255,
+\qquad
+\mu = \frac{1}{M} \sum_{f=1}^{1{,}836} \sum_{c\in\mathcal{O}_f} t_{f,c}.
+$$
+
+Each occupied cell counts once in each frame where it appears, regardless of how many points it contains.
+The decoder's target is $g_c = t_c - \mu$. Subtracting the shared mean focuses the loss on what distinguishes one
+cell from another. [VINO feature statistics](https://huggingface.co/research-cvg/droid-3dws-checkpoints/blob/main/feature_ae_vino7_k8/feature_stats/vino7.json)
+
+The loss is averaged over the $N$ occupied cells of the batch (with default $\beta = 1$):
+
+$$
+L_{\mathrm{feat}} = \frac{1}{N} \sum_{c=1}^{N} \left[ 1 - \cos(\hat{g}_c, g_c) + \beta \, \lVert \hat{g}_c - g_c \rVert^2 \right]
+$$
+
+The cosine term trains the direction of $\hat{g}_c$, and the squared error also trains its length. Both are needed to
+recover the feature by adding $\mu$ back:
+
+$$
+\hat{t}_c = \frac{\hat{g}_c + \mu}{\lVert \hat{g}_c + \mu \rVert}
+$$
+
+### Training
+
+Only the branch and the decoder are trained (about 0.5M parameters, most of them in the decoder), on $L_{\mathrm{feat}}$
+alone. Small random noise is added to the feature channels before decoding, so that the decoder tolerates imperfect
+latents, such as those predicted by the dynamics model. A training step needs only the per-cell features: no point
+cloud, no sparse convolution and no rendering.
 
 ## Dynamics (panel b)
 
-- **Geometry and colour: the trained model, frozen.** The autoencoder's geometry and colour paths are frozen, so its
-  latents keep exactly the geometry and colour channels the trained dynamics model (`dyn_100pct`) was trained on. It
-  keeps predicting them, unchanged.
-- **Features: a separate feature dynamics model.** Same architecture (`CoarseDynamics3D`, 8 + k channels), started
-  from `dyn_100pct` widened to 8 + k channels. Per step it reads the history of all 8 + k channels, the actions, and in
-  the future slot the geometry and colour that the frozen model predicts for the next frame (noise in the feature
-  channels). Its loss is upstream's weighted MSE on the feature channels only. Training rolls both models out
-  autoregressively, as at test time (`scripts/train_feature_dynamics.py`).
+- **Geometry and colour.** Still predicted by the existing dynamics model, frozen.
+- **Features.** Predicted by a separate feature dynamics model. It has the same architecture as the existing one, with
+  $8 + k$ channels instead of 8. It starts from the existing model's weights; only the weights for the $k$ new channels
+  start from scratch.
+  - **Input.** The past latents (all $8 + k$ channels), the actions, and the next frame's geometry and colour as predicted
+    by the frozen model. During training, each history frame is perturbed with Gaussian noise of random standard deviation
+    in $[0, 0.4]$ (passed as noise conditioning; at inference and validation, history is kept clean with conditioning set
+    to $0.1$). The next frame's feature channels are unknown, so they are filled with standard Gaussian noise
+    $\mathcal{N}(0, 1)$.
+  - **Loss.** Mean squared error on the feature channels only, with a higher weight on cells that contain objects.
+    At rollout step $s$, let $\hat{z}^s$ be the predicted latent, $z^s$ the true one, and $o_x \in \{0, 1\}$ mark the
+    latent cells $x$ that contain an object. Channels $8+1, \dots, 8+k$ are the feature channels:
+
+    $$
+    L_s = \frac{\sum_x w_x \sum_{j=1}^{k} \left( \hat{z}^s_{x,\,8+j} - z^s_{x,\,8+j} \right)^2}{k \sum_x w_x},
+    \qquad w_x = 1 + (\alpha - 1)\, o_x
+    $$
+
+    The sums run over every cell of the latent grid, empty ones included, and over the batch; object cells count
+    $\alpha = 20$ times as much as the others. The steps of a rollout are discounted:
+
+    $$
+    L_{\mathrm{dyn}} = \sum_{s=0}^{S} \gamma^s L_s, \qquad \gamma = 0.95
+    $$
+
+    where $S$ (`max_ar`) is the number of autoregressive feedback steps, raised during training from 1 to 10 (so the
+    rollout predicts $S + 1$ frames, growing from 2 to 11).
+  - **Training.** Both models are rolled out autoregressively: they predict frame 1, feed that prediction back into the
+    history to predict frame 2, and so on. Predicted latents are detached before entering the next step's history
+    (1-step truncated gradients, no backpropagation through time across rollout steps), and are not re-normalised to unit
+    length. This teaches the feature model to cope with its own errors, as it must at test time.
 - **Where the groups meet.** The feature dynamics model is the only place where the feature channels and the geometry
   and colour channels interact; nothing flows back into geometry.
-- **Latents.** Re-export the latents with the per-cell features and the three-group normalisation. The file format is
-  already channel-agnostic. Every direct call to the existing decoder must slice `z[:, :8]`.
-- **Reading features out of a rollout.** Run the feature decoder on predicted latents at cells the geometry decoder
-  predicts as occupied.
+- **Latents.** The dynamics models train on latents saved to disk. The saved ones have only 8 channels, so every frame is
+  encoded again with the extended autoencoder to save all $8 + k$. Each group (geometry 4, colour 4, feature $k$) is
+  scaled to unit length separately. The existing decoder must be given the first 8 channels only, `z[:, :8]`.
+- **Reading features out of a rollout.** At test time, run the feature decoder on predicted latents at cells the geometry
+  decoder predicts as occupied (`WorldModel.decode_features`). During offline rollout evaluation
+  (`scripts/eval_feature_dynamics.py`), features are decoded at the ground-truth occupied cells of the actual frame so
+  they can be compared directly against that frame's observed VINO features.
