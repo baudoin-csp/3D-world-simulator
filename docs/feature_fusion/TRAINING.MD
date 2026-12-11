@@ -157,4 +157,13 @@ To see whether the model genuinely predicts motion rather than just preserving s
 - **`/moving`**: occupied voxels at frame $t$ that either were **empty** at the last observed frame $s_0$ (meaning the robot or object moved into them) **or** belong to the object mask in frame $s_0$ or frame $t$.
 - **`/static`**: all other occupied voxels at frame $t$ (mostly static scene/table voxels that stayed occupied).
 
-At **step 10**, the raw cosine over `/all` voxels (`feat_cos_pred/all`) was **0.871** for the learned forecast versus **0.779** for decoding a copy of the last observed latent (`feat_cos_persist_latent/all`). Higher is better. For the full motion-sensitive breakdown (centred cosines, `/moving` vs `/static`, and the autoencoder upper bound `ae_recon`), see the W&B run: [Rollout evaluation](https://forge.coreweave.com/wandb/bcoispeau-ethz/feature-3dws/runs/d033bac9) *(exact `/moving` and centred step-10 numbers to be filled in from W&B).*
+At **step 10** (0.67 s ahead), the learned forecast beats copying the last observed latent across every subset and metric (higher is better; `ae_recon` is the autoencoder ceiling obtained by decoding the true step-10 latent): [Rollout evaluation](https://forge.coreweave.com/wandb/bcoispeau-ethz/feature-3dws/runs/d033bac9)
+
+| Voxel subset | Metric | Learned forecast (`pred`) | Copy last latent (`persist_latent`) | Autoencoder ceiling (`ae_recon`) |
+|---|---|---:|---:|---:|
+| **`/all`** | Raw cosine (`feat_cos_*`) | **0.871** | 0.779 | 0.929 |
+| **`/all`** | Centred cosine (`feat_cos_centred_*`) | **0.786** | 0.630 | 0.884 |
+| **`/moving`** | Raw cosine (`feat_cos_*`) | **0.853** | 0.742 | 0.926 |
+| **`/moving`** | Centred cosine (`feat_cos_centred_*`) | **0.798** | 0.638 | 0.902 |
+| **`/static`** | Raw cosine (`feat_cos_*`) | **0.880** | 0.798 | 0.930 |
+| **`/static`** | Centred cosine (`feat_cos_centred_*`) | **0.779** | 0.626 | 0.875 |
