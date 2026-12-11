@@ -87,6 +87,25 @@ def gripper_hue_shift(rgb01, cls, deg=8.0):
     return out
 
 
+def _load_dynamics(path, device):
+    dk = torch.load(path, map_location="cpu", weights_only=False)
+    a = dk["args"]
+    state = {k.replace("_orig_mod.", ""): v for k, v in dk["model_state_dict"].items()}
+    action_dim = int(state["action_ch.0.weight"].shape[1]) if "action_ch.0.weight" in state else int(a.get("action_dim", 14))
+    model = CoarseDynamics3D(  # channel count from the checkpoint: 8, or 8 + k with the feature branch
+        latent_channels=int(state["out.weight"].shape[0]),
+        action_dim=action_dim,
+        n_history=int(a["n_history"]),
+        n_future=1,
+        width=int(a.get("dim", 56)),
+        action_emb_dim=128,
+        n_levels=int(a.get("n_levels", 3)),
+        film=bool(a.get("film", True)),
+    ).to(device).eval()
+    model.load_state_dict(state)
+    return model, dk
+
+
 class WorldModel:
 
     def __init__(self, task_dir, device="cuda", bf16=False, background=True, fast=False, arms=True):
@@ -107,19 +126,24 @@ class WorldModel:
         self.K = spec["children"]
         self.bmin, self.bmax = (self.vae.bounds_min_world, self.vae.bounds_max_world)
         self.vsize = (self.bmax - self.bmin) / torch.tensor(self.vae.grid_shapes[-1], device=device, dtype=torch.float32)
-        dk = torch.load(self.dir / "dynamics.pth", map_location="cpu", weights_only=False)
+        self.dyn, dk = _load_dynamics(self.dir / "dynamics.pth", device)
         a = dk["args"]
         self.n_hist = int(a["n_history"])
         self.hist_noise = float(a.get("infer_hist_noise", 0.1))
-        dyn_state = {k.replace("_orig_mod.", ""): v for k, v in dk["model_state_dict"].items()}
-        self.dyn = CoarseDynamics3D(  # channel count from the checkpoint: 8, or 8 + k with the feature branch
-            latent_channels=int(dyn_state["out.weight"].shape[0]), action_dim=int(a.get("action_dim", 14)), n_history=self.n_hist,
-            n_future=1, width=a.get("dim", 56), action_emb_dim=128,
-            n_levels=a.get("n_levels", 3), film=a.get("film", True),
-        ).to(device).eval()
-        self.dyn.load_state_dict(dyn_state)
+        self._base_ch = self.dyn.C
         self.amean = np.asarray(dk["action_mean"], np.float32)
         self.astd = np.maximum(np.asarray(dk["action_std"], np.float32), 1e-9)
+        self.fdyn = None
+        fdyn_name = self.cfg.get("feature_dynamics", "feature_dynamics.pth")
+        fdyn_path = self.dir / fdyn_name if fdyn_name else None
+        if fdyn_path is not None and fdyn_path.is_file():
+            self.fdyn, fdk = _load_dynamics(fdyn_path, device)
+            if self.fdyn.T - 1 != self.n_hist:
+                raise ValueError(f"{fdyn_path}: n_history {self.fdyn.T - 1} != {self.n_hist}")
+            if self.fdyn.C <= self._base_ch:
+                raise ValueError(f"{fdyn_path}: expected more than {self._base_ch} channels, got {self.fdyn.C}")
+            if getattr(self.vae, "latent_feat", 0) and self.fdyn.C != self.vae.latent_channels:
+                raise ValueError(f"{fdyn_path}: {self.fdyn.C} channels != VAE {self.vae.latent_channels}")
         self.scan = None
         bg = self.cfg.get("background", "../background/scan_room.pt")
         if background and bg:
@@ -135,6 +159,8 @@ class WorldModel:
 
             self.sparse = SparseDecoder(self.vae.decoder)
             self.dyn = torch.compile(self.dyn)
+            if self.fdyn is not None:
+                self.fdyn = torch.compile(self.fdyn)
         self.exposure = float(self.cfg.get("exposure", 1.0))
         self.class_filters = bool(self.cfg.get("class_filters", True))
         self.table_feather = float(self.cfg.get("table_feather", 0.15))
@@ -167,13 +193,30 @@ class WorldModel:
     # -- one dynamics step ---------------------------------------------------------------------------------------------------
     @torch.no_grad()
     def step(self, state, action):
-        """Predict the next latent for a raw 14-d action, advance the state, and return the latent (C, nz, ny, nx)."""
+        """Predict the next latent for a raw action, advance the state, and return the latent (C, nz, ny, nx).
+
+        With ``feature_dynamics.pth`` loaded (Option B), ``self.dyn`` predicts geometry and colour and ``self.fdyn``
+        predicts the feature channels given the full history, actions, predicted next geometry/colour, and N(0, 1) noise
+        in the next feature slot.
+        """
         a_next = torch.from_numpy(self.norm_action(action)).to(self.device)[None, None]
-        z_in = torch.cat([state.z_hist, torch.randn_like(state.z_hist[:, :1])], 1)
         noise = torch.tensor([[self.hist_noise] * self.n_hist + [1.0]], device=self.device)
         a_all = torch.cat([state.a_hist, a_next], 1).permute(1, 0, 2)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.bf16):
-            z = self.dyn(z_in, a_all, noise_std=noise, future_only=True)[:, -1:].float()
+            if self.fdyn is None:
+                z_in = torch.cat([state.z_hist, torch.randn_like(state.z_hist[:, :1])], 1)
+                z = self.dyn(z_in, a_all, noise_std=noise, future_only=True)[:, -1:].float()
+            else:
+                base = self._base_ch
+                z_geo_hist = state.z_hist[:, :, :base]
+                z_geo_in = torch.cat([z_geo_hist, torch.randn_like(z_geo_hist[:, :1])], 1)
+                g = self.dyn(z_geo_in, a_all, noise_std=noise, future_only=True)[:, -1:].to(state.z_hist.dtype)
+                k = state.z_hist.shape[2] - base
+                B, _, _, nz, ny, nx = state.z_hist.shape
+                z_next = torch.cat([g, torch.randn(B, 1, k, nz, ny, nx, device=self.device, dtype=state.z_hist.dtype)], 2)
+                z_feat_in = torch.cat([state.z_hist, z_next], 1)
+                f = self.fdyn(z_feat_in, a_all, noise_std=noise, future_only=True)[:, -1:]
+                z = torch.cat([g, f[:, :, base:].to(g.dtype)], 2).float()
         state.z_hist = torch.cat([state.z_hist[:, 1:], z], 1)
         state.a_hist = torch.cat([state.a_hist[:, 1:], a_next], 1)
         state.t += 1

@@ -64,8 +64,10 @@ def draw():
     box(2, 64, *r1, "Point cloud", [r"$p_i = (x, y, z)$,  $c_i = (r, g, b)$  ·  N × 6"])
     box(68, 98, *r1, "Per-point features", [r"$f_i \in \mathbb{R}^{D}$, precomputed in the dataset"], new=True)
     box(2, 64, *r2, "Voxelise", ["mean of (p, c) per fine voxel; grid 8× finer than the latent"])
-    box(68, 98, *r2, "Per-cell mean",
-        [r"L2-normalise each $f_i$, then average", "per latent cell (cell-skip binning)", "F: D per occupied cell"],
+    box(68, 98, *r2, "Per-cell mean & centring",
+        [r"L2-normalise $f_i$, average per cell $\to m_c$",
+         r"$t_c = m_c / \|m_c\|$,  $g_c = t_c - \mu$",
+         r"centred $g_c \in \mathbb{R}^{D}$ per occupied cell"],
         new=True)
     arrow([(33, r1[1]), (33, r2[0])])
     arrow([(83, r1[1]), (83, r2[0])], new=True)
@@ -73,7 +75,7 @@ def draw():
     box(2, 32, *r3, "Geometry tower", ["reads xyz + rgb", "stem + 3 sparse residual stages", "→ dense, 64 per latent cell"])
     box(34, 64, *r3, "Colour tower", ["reads rgb", "stem + 3 sparse residual stages", "→ dense, 64 per latent cell"])
     box(68, 98, *r3, "Input projection (learned)",
-        ["Linear D → 64 at occupied cells", "trained end to end", "dense grid, 0 in empty cells"], new=True)
+        [r"Linear $D \to 64$ on $g_c$ at occupied cells", "trained end to end", "dense grid, 0 in empty cells"], new=True)
     arrow([(17, r2[1]), (17, r3[0])])
     arrow([(49, r2[1]), (49, r3[0])])
     arrow([(83, r2[1]), (83, r3[0])], new=True)
@@ -81,6 +83,7 @@ def draw():
     box(2, 32, *r4, "Geometry head", ["[64, cell skip 6] → 64 → 64", "→ mean 4 (logvar dropped)"])
     box(34, 64, *r4, "Colour head", ["[64, cell rgb 3] → 64 → mean 4", "+ direct copy of cell rgb"])
     box(68, 98, *r4, "Feature head", ["projection 64 → 64 → 64 → k = 8", "1³ convs, GroupNorm, SiLU",
+                                      r"empty cells: constant $(1,\dots,1)/\sqrt{k}$",
                                       "reads the features only"], new=True)
     arrow([(17, r3[1]), (17, r4[0])])
     arrow([(49, r3[1]), (49, r4[0])])
@@ -109,8 +112,8 @@ def draw():
     r7 = (100.5, 110)
     box(2, 64, *r7, "Existing losses", ["occupancy, rgb, classes, tactile, render, consistency × 100"],
         accent=["not used: geometry and colour stay exactly the trained model's"])
-    box(68, 98, *r7, "Feature loss", [r"$(1-\cos(\hat g, g)) + \beta\,\|\hat g - g\|^2$",
-                                      r"$g = F - \mu$, on cells with points"], new=True)
+    box(68, 98, *r7, "Feature loss", [r"$(1-\cos(\hat g, g)) + \beta\,\|\hat g - g\|^2$,  $\beta = 1$",
+                                      r"$g = t - \mu$, on occupied cells"], new=True)
     arrow([(33, r6[1]), (33, r7[0])])
     arrow([(83, r6[1]), (83, r7[0])], new=True)
     arrow([(98, 24.5), (100.3, 24.5), (100.3, 106.0), (98, 106.0)], new=True, dashed=True)
