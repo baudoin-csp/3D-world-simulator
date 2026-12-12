@@ -193,7 +193,7 @@ def main():
     run = wandb_run.Run(a, dict(vars(a), feat=feat_cfg, train_frames=len(train_ds), val_frames=len(val_ds)), out, "feature_ae")
     model.train()
     for epoch in range(start, a.n_epochs):
-        t0, sums, n = time.time(), dict(loss=0.0, cos_centred=0.0, sq=0.0), 0
+        t0, sums, n, nb = time.time(), dict(loss=0.0, cos_centred=0.0, sq=0.0), 0, 0
         for cb, ci, cf, B in train_loader:
             cb, ci, cf = cb.to(device, non_blocking=True), ci.to(device, non_blocking=True), cf.to(device, non_blocking=True).float()
             g_hat, g = forward(model, cb, ci, cf, B, a.noise)
@@ -203,13 +203,15 @@ def main():
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
             sched.step()
-            sums["loss"] += float(loss)
-            sums["cos_centred"] += float(cosc)
-            sums["sq"] += float(sq)
-            n += 1
+            m = len(g)
+            sums["loss"] += float(loss) * m
+            sums["cos_centred"] += float(cosc) * m
+            sums["sq"] += float(sq) * m
+            n += m
+            nb += 1
         dt = time.time() - t0
         vs = validate(model, val_loader, a.beta_feat, device, a.val_batches)
-        rec = dict(epoch=epoch, lr=sched.get_last_lr()[0], iters_per_s=n / max(dt, 1e-6),
+        rec = dict(epoch=epoch, lr=sched.get_last_lr()[0], iters_per_s=nb / max(dt, 1e-6),
                    **{f"train_{k}": v / max(n, 1) for k, v in sums.items()}, **{f"val_{k}": v for k, v in vs.items()})
         if torch.cuda.is_available():
             rec["gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 2**30
