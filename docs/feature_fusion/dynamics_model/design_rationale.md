@@ -5,17 +5,17 @@
    - At each step, the frozen `dyn_100pct` reads the 8-frame history of geometry/colour channels + actions and predicts the **next frame's** 8 geometry/colour channels.
    - That predicted next geometry/colour is placed into the **future slot (slot 9)** of the feature dynamics model alongside $\mathcal{N}(0, 1)$ noise in the 8 unknown feature channels, and is also appended to the rolling 8-frame history for future steps. So the feature model sees both the **8-frame history of all 16 channels** (geo/col + features) and the **predicted next frame's 8 geo/col channels**.
 2. **Which layers are modified when copying `dyn_100pct`:**
-   - Three layers are widened (`expand_state`), not two: **two input entry points** (`enc0.0` for the 3D spatial U-Net and `lat` for per-frame temporal-attention tokens) plus **one output layer** (`out`) — see [TRAINING.md](file:///Users/baudoincoispeau/Documents/ETHZ/MA3/MR/3D-world-simulator/docs/feature_fusion/TRAINING.md#L144-L147).
+   - Three layers are widened (`expand_state`), not two: **two input entry points** (`enc0.0` for the 3D spatial U-Net and `lat` for per-frame temporal-attention tokens) plus **one output layer** (`out`) — see [training_dyn.md](training_dyn.md).
    - All other weights (and the original geo/col slices of those three layers) are copied verbatim from `dyn_100pct`; only the newly added slices for the 8 feature channels are randomly initialised.
 3. **Training and unused outputs:**
-   - You are right: **all weights** of the second model (including the copied ones) are trained end-to-end, with an object-weighted MSE loss applied **only to the 8 feature channels** (`cw = [0..0, 1..1]` in [train_feature_dynamics.py](file:///Users/baudoincoispeau/Documents/ETHZ/MA3/MR/3D-world-simulator/scripts/train_feature_dynamics.py#L203)).
+   - You are right: **all weights** of the second model (including the copied ones) are trained end-to-end, with an object-weighted MSE loss applied **only to the 8 feature channels** (`cw = [0..0, 1..1]` in [train_feature_dynamics.py](../../../scripts/train_feature_dynamics.py#L203)).
    - Its first 8 output channels only exist because `CoarseDynamics3D` assumes `in_channels == out_channels == 16`; they receive zero gradient, are discarded (`f[:, :, 8:]`), and are never used or measured. (The `val/geo` and `val/col` values logged during validation measure the frozen `dyn_100pct`.)
 
 ---
 
 ### 2. Rationale: why construct it this way, and what are we checking?
 
-This setup is a **no-fusion baseline** ([DESIGN.md](file:///Users/baudoincoispeau/Documents/ETHZ/MA3/MR/3D-world-simulator/docs/feature_fusion/DESIGN.md)): geometry/colour can inform features, while nothing flows back into geometry/colour.
+This setup is a **no-fusion baseline** ([DESIGN.md](../DESIGN.md)): geometry/colour can inform features, while nothing flows back into geometry/colour.
 
 #### What we actually want to check (the empirical question)
 The experiment isolates and tests whether we can **attach and roll out 3D foundation-model features (VINO / Utonia) on top of the existing world model**:
