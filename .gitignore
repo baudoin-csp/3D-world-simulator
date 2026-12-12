@@ -236,3 +236,6 @@ release/
 
 # upstream tracks env/ (spconv build script)
 !env/
+
+# Run results copied from Euler
+results/

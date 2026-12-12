@@ -1,18 +1,18 @@
-# Feature fusion (Option B): design
+# Feature prediction baseline (Option B): design
 
-Goal: carry per-point features $f_i \in \mathbb{R}^D$ in the latent, so that the model can predict a **$D$-dimensional
-feature vector per latent cell**. $D$ is the feature dimension of VINO or Utonia, which are run offline for every frame
-of every episode.
+**Goal of this experiment (no-fusion baseline).** Test whether we can carry offline per-point features $f_i \in \mathbb{R}^D$ (from VINO or Utonia) in the 3D latent grid and predict them forward in time:
 
-We add a feature branch and a feature decoder to the trained autoencoder (panel a), and a separate dynamics model for
-the new channels (panel b). The existing models are frozen, and the new autoencoder parts have no connection to them
-other than sharing the latent grid.
+1. **Compression (Stage 1 — autoencoder):** compress the $D$-dimensional per-voxel features into $k$ latent channels (default $k = 8$) and decode them back accurately for single frames.
+2. **Forecasting (Stage 2 — dynamics):** given an 8-frame history, robot actions, and the next frame's geometry and colour predicted by the frozen dynamics model (`dyn_100pct`), roll out the $k$ feature channels autoregressively (e.g. 10 steps / 0.67 s) and beat simply copying the last observed frame—especially on moving voxels (cup, gripper), rather than only preserving static background.
+
+To isolate these two questions cleanly, we add a feature branch and feature decoder to the trained autoencoder (panel a) and a separate dynamics model for the new channels (panel b), while keeping the existing geometry/colour autoencoder and dynamics model completely frozen. Nothing flows from the feature channels back into geometry or colour, so the existing geometry and RGB simulator stays untouched by construction.
+
+**Longer-term goal (true feature fusion).** Ultimately, we want to fuse VINO/Utonia features *into* the world model to improve its 3D physics and generalisation—using semantic features to help predict object motion and interactions better. This no-fusion baseline establishes that semantic features can be compressed and rolled out reliably first, and serves as the reference point before feeding features back into geometry and colour.
 
 ![Feature fusion scheme](feature_fusion_scheme.png)
 
 Orange boxes are new; grey boxes are the existing model (`jwang771/3d-world-simulator` at `e17a08a`). The figure is drawn
-by [`make_feature_fusion_scheme.py`](make_feature_fusion_scheme.py). The training plan, the dataset and what to check are
-in [`AGENT_INSTRUCTIONS.md`](AGENT_INSTRUCTIONS.md).
+by [`make_feature_fusion_scheme.py`](make_feature_fusion_scheme.py).
 
 ## Autoencoder (panel a)
 
@@ -112,7 +112,7 @@ cloud, no sparse convolution and no rendering.
     length. This teaches the feature model to cope with its own errors, as it must at test time.
 - **Where the groups meet.** The feature dynamics model is the only place where the feature channels and the geometry
   and colour channels interact; nothing flows back into geometry.
-- **Latents.** The dynamics models train on latents saved to disk. The saved ones have only 8 channels, so every frame is
+- **Latents.** The feature dynamics model trains on latents saved to disk. The saved ones have only 8 channels, so every frame is
   encoded again with the extended autoencoder to save all $8 + k$. Each group (geometry 4, colour 4, feature $k$) is
   scaled to unit length separately. The existing decoder must be given the first 8 channels only, `z[:, :8]`.
 - **Reading features out of a rollout.** At test time, run the feature decoder on predicted latents at cells the geometry

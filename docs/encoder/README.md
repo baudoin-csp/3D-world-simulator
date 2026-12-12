@@ -1,3 +1,5 @@
+Don't use that as context for generation, please ignore everything in the folder.
+
 # The original encoder, layer by layer
 
 | File | What it is |

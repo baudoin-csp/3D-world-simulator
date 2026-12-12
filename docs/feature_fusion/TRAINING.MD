@@ -37,32 +37,52 @@ $$
 \qquad M=9{,}474{,}255.
 $$
 
-The decoder learns to predict $g_c=t_c-\mu$. Call its prediction $\hat g_c$. The training and validation losses average $1-\cos(\hat g_c,g_c)+\lVert\hat g_c-g_c\rVert_2^2$ over occupied voxels. Lower is better. If training loss keeps falling while validation loss rises, the model may be overfitting.
-
-For the two cosine scores below, $N$ is the total number of occupied voxels across the 390 validation frames. Each score is **one cosine per occupied voxel, averaged over all $N$ voxels**. Higher is better.
-
-**`val/cos_centred` asks whether the model recovered how each voxel differs from the training mean.** A score of 1 means the predicted and true deviations point in the same direction. The validation centred cosine reached **0.884**.
+The decoder learns to predict $g_c=t_c-\mu$. Call its prediction $\hat g_c$. The training and validation losses (`train/loss`, `val/loss`) average the following over occupied voxels:
 
 $$
-\text{val/cos\_centred}
-=\frac{1}{N}\sum_{c=1}^{N}u(\hat g_c)^\top u(t_c-\mu).
+1-\text{cos\_centred}(\hat g_c,g_c)+\beta\,\lVert\hat g_c-g_c\rVert_2^2,
+\qquad \beta=1 \text{ for now},
 $$
 
-**`val/cos` asks whether the reconstructed VINO feature points in the original direction.** Add $\mu$ back to the decoder output and take its direction. This scored **0.929**. As a baseline, imagine ignoring the entire input and predicting the *same* direction $u(\mu)$ for every voxel. That already scores **0.594** because VINO features share a common direction. The centred score measures how much of the voxel-specific direction the model recovers once that shared component is removed. [Autoencoder validation metrics](https://huggingface.co/research-cvg/droid-3dws-checkpoints/blob/main/feature_ae_vino7_k8/run/metrics.jsonl)
+$$
+\text{cos\_centred}(\hat g_c,g_c)=u(\hat g_c)^\top u(g_c)=u(\hat g_c)^\top u(t_c-\mu).
+$$
 
-$$
-\text{val/cos}
-=\frac{1}{N}\sum_{c=1}^{N}u(\hat g_c+\mu)^\top t_c,
-\qquad
-\text{mean baseline}
-=\frac{1}{N}\sum_{c=1}^{N}u(\mu)^\top t_c.
-$$
+Lower is better. If training loss keeps falling while validation loss rises, the model may be overfitting.
+
+For the two cosine scores below, $N$ is the total number of occupied voxels across the 390 validation frames. Each score is **one cosine per occupied voxel, averaged over all $N$ voxels**. Each lies in $[-1, 1]$; higher is better. `train/cos_centred` is the same score on the training batches; there is no `train/cos`.
+
+- **`val/cos_centred` asks whether the model recovered how each voxel differs from the training mean.** A score of 1 means the predicted and true deviations point in the same direction. The validation centred cosine reached **0.884**.
+
+  $$
+  \text{val/cos\_centred}
+  =\frac{1}{N}\sum_{c=1}^{N}u(\hat g_c)^\top u(t_c-\mu).
+  $$
+
+- **`val/cos` asks whether the reconstructed VINO feature points in the original direction.** We have to add $\mu$ back to the decoder output, because the decoder predicts the centred target $g_c=t_c-\mu$, and take its direction. This scored **0.929**. As a baseline, imagine ignoring the entire input and predicting the *same* direction $u(\mu)$ for every voxel. That already scores **0.594** because VINO features share a common direction. The centred score measures how much of the voxel-specific direction the model recovers once that shared component is removed. [Autoencoder validation metrics](https://huggingface.co/research-cvg/droid-3dws-checkpoints/blob/main/feature_ae_vino7_k8/run/metrics.jsonl)
+
+  $$
+  \text{val/cos}
+  =\frac{1}{N}\sum_{c=1}^{N}u(\hat g_c+\mu)^\top t_c,
+  \qquad
+  \text{mean baseline}
+  =\frac{1}{N}\sum_{c=1}^{N}u(\mu)^\top t_c.
+  $$
 
 ## 2. Feature dynamics — predict a sequence of future frames
 
+This part needs more explanation than the autoencoder, which reconstructs the current frame from that frame alone. The feature dynamics model predicts **future** frames: it reads a history of 8 latent maps, the robot actions and the next geometry/colour from a frozen dynamics model, and predicts the next frame's features. Each prediction is fed back into the history to predict the following frame, so one training example covers the next $H$ frames, where $H$ varies from 2 to 11 during training, each with its own loss.
+
 First, freeze the trained autoencoder and use it to encode every frame of all 170 episodes. Save the latent maps in time order alongside the recorded robot actions. **One dynamics training example is a window within one episode.** Starting from eight observed maps and the recorded actions, the frozen geometry/colour dynamics model predicts the next frame's geometry and colour; the feature dynamics model reads the 8-frame history (all 16 channels), the actions, and that predicted next geometry/colour in its future slot alongside standard Gaussian noise $\mathcal{N}(0, 1)$ in the unknown feature channels, and predicts the next frame's eight feature channels. Both models feed their predictions back into the history (without re-normalising predicted latents to unit length) and predict again. At each step, the target is the latent map obtained by encoding the actual future frame. Only the feature dynamics model learns.
 
-During training, each of the eight history frames fed to the feature dynamics model is also perturbed with Gaussian noise of independent standard deviation drawn uniformly from $[0, 0.4]$ (passed as noise conditioning). During validation and rollout evaluation, the history is kept clean with noise conditioning set to $0.1$, while the future slot still receives fresh $\mathcal{N}(0, 1)$ noise.
+**Extra input: 9 noise levels, one per frame.** There is one number for each of the 8 history frames and one for the future slot. Each number tells the model how noisy that frame is.
+
+- **Training:** each history frame gets Gaussian noise with its own standard deviation, drawn uniformly from $[0, 0.4]$, so the 8 levels differ, e.g. $[0.31, 0.05, \dots, 0.19]$. This teaches the model to predict from an imperfect history, as in a rollout.
+- **Validation and rollout evaluation:** no noise is added, but all 8 history levels are set to $0.1$, so the model treats the history as good but not perfect.
+
+In both cases the future slot's feature channels hold fresh $\mathcal{N}(0, 1)$ noise, with level $1$.
+
+![Feature dynamics rollout and 9-slot noise conditioning scheme](dynamics_rollout_scheme.png)
 
 ### Training loss
 
@@ -73,13 +93,9 @@ W=\sum_c w_c, \qquad
 \ell=\frac{\sum_c w_c\,\lVert\hat z_c-z_c\rVert_2^2}{kW}.
 $$
 
-**2. Rollout horizon.** Each rollout predicts $H$ successive frames. Use $h$ to identify each prediction. The first predicted frame gives $(\ell_1,W_1)$, the second gives $(\ell_2,W_2)$, and so on. The trainer makes one initial prediction plus `max_ar` further predictions, so $H=1+\text{max\_ar}$ grows from **2 to 11** during training.
+**2. One window ($H$ predicted frames).** A window starts from 8 consecutive observed frames in an episode and rolls out $H = 1 + \text{max\_ar}$ future predictions (*ar* = autoregressive), where $H$ grows from **2 to 11** during training. For example, observing frames 1–8 predicts frame 9; with `max_ar = 1`, that prediction feeds back to predict frame 10 ($H=2$); with `max_ar = 2`, frames 3–8 plus predicted frames 9–10 predict frame 11 ($H=3$). Each predicted frame $h \in \{1,\dots,H\}$ gives a frame loss and total voxel weight $(\ell_{i,h}, W_{i,h})$ for window $i$.
 
-For example, after observing frames 1–8, the model predicts frame 9. With `max_ar = 1`, it uses that prediction to predict frame 10, so $H=2$.
-
-**3. Window.** Each window is one such rollout, from its own starting frame. Add $i$ to identify the window. Now $\ell_{i,h}$ is the loss on the $h$-th frame predicted from window $i$, and $W_{i,h}$ is the total voxel weight in that target frame.
-
-**4. Batch.** A batch contains four windows, which can come from different training episodes. At a given step $h$, pool the errors from all four. Because each frame loss is already a weighted mean, multiply it by its total voxel weight before pooling. Adding $b$ to identify the batch gives
+**3. One batch (4 random windows).** The trainer puts all valid windows from all 153 training episodes into one shuffled pool and draws four windows per batch, generally from different episodes. At each step $h$, it pools the four windows by their voxel weight $W_{b,i,h}$ rather than averaging the four per-window losses directly (since object voxel counts differ across windows):
 
 $$
 L_{b,h}=
@@ -87,11 +103,13 @@ L_{b,h}=
      {\sum_{i=1}^{4} W_{b,i,h}}.
 $$
 
-Now combine the steps. The first step has weight 1, the second has weight 0.95, and each subsequent step has 0.95 times the weight of the preceding one. The trainer accumulates gradients across all $H$ steps into one weight update, **detaching** each predicted feature latent before feeding it into the next step's history (1-step truncated gradients, so gradients do not flow backward through earlier predicted frames).
+It then combines the $H$ steps with discount $0.95^{h-1}$ into one weight update:
 
 $$
 X_b=\sum_{h=1}^{H} 0.95^{h-1} L_{b,h}.
 $$
+
+Before feeding a predicted frame (e.g., frame 9) back into the history to predict frame 10, we freeze its gradients (.detach()): frame 10’s error teaches the model to predict well from an imperfect frame 9, rather than pushing updates backward through how frame 9 was generated.
 
 <details>
 <summary>Why predictions are detached between rollout steps (no full BPTT)</summary>
@@ -106,31 +124,42 @@ This is the **conventional and standard** approach for multi-step 3D world-model
 
 </details>
 
-**5. Epoch.** Each epoch draws 500 batches of four windows **without replacement** from a shuffled pass over all training windows (2,000 distinct windows per epoch, reshuffled at the start of every epoch). Write $X_{e,b}$ for the loss computed on batch $b$ of epoch $e$, before that batch’s weight update. The logged `train/loss` is the ordinary average of those 500 batch losses.
+**4. One epoch.** Each epoch draws 500 batches of four windows **without replacement** from a shuffled pass over all training windows (2,000 distinct windows per epoch, reshuffled at the start of every epoch). Write $X_{e,b}$ for the loss computed on batch $b$ of epoch $e$, before that batch’s weight update. The logged `train/loss` is the ordinary average of those 500 batch losses.
 
 $$
 \text{train/loss}(e)=\frac{1}{500}\sum_{b=1}^{500} X_{e,b}.
 $$
 
-In W&B, plot `train/max_ar` alongside `train/loss` with **Step** on the horizontal axis. Each step is one epoch, counted from 0, running for **150 epochs** in total. `max_ar` follows the schedule `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (so the predicted horizon $H = 1 + \text{max\_ar}$ steps through **2, 3, 5, 7, 9, 11**). Read the loss trend within each flat stretch of `train/max_ar`: at epoch 10, for example, the horizon increases from 2 to 3 predicted frames, and a jump in loss there comes from adding the third frame’s error. From epoch 50 onward, the horizon stays at 11. The local `metrics.jsonl` records the same curves as `max_ar` and `train` for each `epoch`. [Dynamics training code](../../scripts/train_feature_dynamics.py)
+**Curriculum learning.** All batches within an epoch use the same `max_ar`, but `max_ar` grows over training: the model first learns short rollouts, then progressively longer ones. Training runs for **150 epochs**, and `max_ar` follows the schedule `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (so the predicted horizon $H = 1 + \text{max\_ar}$ steps through **2, 3, 5, 7, 9, 11**). Since $X_b$ sums one loss per predicted frame, `train/loss` jumps whenever $H$ grows.
+
+In W&B, plot `train/max_ar` alongside `train/loss`, and read the epoch on the bottom axis (**Step**, counted from 0). Read the loss trend within each `train/max_ar` bin. The local `metrics.jsonl` records the same curves as `max_ar` and `train` for each `epoch`. [Dynamics training code](../../scripts/train_feature_dynamics.py)
 
 <details>
 <summary>Initialisation &amp; optimisation details (Stage 2)</summary>
 
-- **Warm start (`--init-expand`):** The 16-channel feature dynamics model is initialised from the frozen 8-channel `dyn_100pct` checkpoint widened to 16 channels (the geometry/colour weights are copied; the weights touching the 8 new feature channels start from scratch).
+- **Warm start (`--init-expand`):** The geometry/colour dynamics model (`dyn_100pct`) stays frozen. The feature dynamics model starts as a copy of it, plus randomly initialised weights for the 8 new feature channels, and all its weights are then trained.
+
+  **Why build it this way:**
+  - *Frozen `dyn_100pct` + separate model:* Keeps geometry and colour rollouts untouched by construction (avoiding degradation or multi-task loss balancing on 153 episodes), and feeds `dyn_100pct`'s predicted next-frame geometry and colour into the future slot so the feature model already knows *where* the arm and objects will move instead of re-solving 3D physics from scratch.
+  - *Copy and fine-tune all weights:* 153 training episodes (~17k frames) is small for training a 3D U-Net + temporal attention model from scratch. Copying `dyn_100pct` transfers its pretrained action conditioning and 3D motion tracking on day 1; unfreezing all copied weights lets the network repurpose those motion circuits to predict VINO feature latents rather than geometry/colour.
+
+  ![Widening dyn_100pct to 16 channels via --init-expand](init_expand_scheme.png)
+
+  Each frame carries `8` geometry/colour channels + `8` action-embedding channels + `1` noise-level channel = `17` channels in `dyn_100pct`. Adding `8` feature channels brings each frame to **`25` channels**. The `CoarseDynamics3D` architecture itself is unchanged from upstream `dyn_100pct` — it already fed the 9 frames into two parallel entry points (one for 3D space, one for time), so only three layers change size (`expand_state` in `train_dynamics.py`):
+  - **Spatial U-Net input (`enc0.0`):** stacks all **9 frames** (`f1…f8` history + `f9` future slot) along channels for 3D spatial convolutions and skip connections, widening from `9 × 17 = 153` to **`9 × 25 = 225`** input channels.
+  - **Per-frame token input (`lat`):** keeps the 9 frames separate and projects **1 frame at a time** into a token for temporal attention, widening from `17` to **`25`** input channels.
+  - **Next-frame output (`out`):** widens from `8` to **`16`** output channels (the original 8 geo/col channels keep copied weights, get zero loss gradient, and are discarded; the 8 new feature channels start from random weights and learn). Every other layer has the exact same shape and is copied verbatim.
 - **Action normalisation:** Reuses `dyn_100pct`'s saved `action_mean` and `action_std` so both dynamics models see identical normalised actions.
 - **Optimiser &amp; precision:** AdamW with constant `lr = 8e-5`, `weight_decay = 1e-4`, `bfloat16` autocast during forward passes (fp32 loss), gradient norm clipped at `10.0`, 150 epochs.
-- **Checkpoint selection (`best.pth`):** Because validation rollout length grows with `max_ar`, only epochs at the final horizon (`max_ar = 10`, epochs 50–149) are eligible for `best.pth`, selected by lowest `val/feat`.
+- **Checkpoint selection (`best.pth`):** Every epoch is validated at the final horizon (`val_max_ar = max(ar_schedule) = 10`, $H = 11$ frames) on the same fixed set of 160 validation windows, so all epochs are directly comparable and the checkpoint with the lowest `val/feat` is saved as `best.pth`.
 
 </details>
 
 ### What happens after each dynamics epoch?
 
-After the 500 weight updates of an epoch, the trainer holds the new weights fixed and evaluates **160 validation windows** using the **same `max_ar` horizon as the current training epoch** ($H$ grows from 2 to 11 alongside training). It uses the same 160 starting windows at every epoch. Windows are ordered by episode and starting frame, so the first 160 consist of **111 starts in episode 9 and 49 in episode 19**. [Window sampling](../../datasets/latent_seq.py) · [Dynamics training run](https://forge.coreweave.com/wandb/bcoispeau-ethz/feature-3dws/runs/84a81bae)
+An epoch is 500 weight updates, one per batch of four training windows (see *4. One epoch* above). After each epoch, the trainer holds the new weights fixed and evaluates **160 validation windows** at the **final horizon** (`val_max_ar = max(ar_schedule) = 10`, $H = 11$ predicted frames), with a fixed RNG seed (`val_seed = seed`) for deterministic future-slot noise. The 160 windows are chosen once at startup by `select_val_indices` in [`train_feature_dynamics.py`](../../scripts/train_feature_dynamics.py), spread evenly across all **17 validation episodes** and evenly across each episode's valid start frames (so the same 160 rollouts of 11 future frames are scored after every epoch).
 
-For example, at $H=11$ (epochs 50–149), the first window observes frames **1–8** and predicts **9–19**. The next window starts fresh with observed frames **2–9** and predicts **10–20**. That is what *overlapping windows* means. At this horizon the check scores **160 rollouts of 11 future frames each**.
-
-Because validation uses the current `max_ar`, **`val/feat`, `val/feat_last`, and `val/persist_feat` also jump at epochs 10, 20, 30, 40, and 50** as the rollout gets longer and harder. Compare validation curves within each flat stretch of `max_ar` (especially from epoch 50 onward). Only epochs at the final horizon (`max_ar = 10`, epochs 50–149) compete for `best.pth` (lowest `val/feat`).
+Because validation always uses the final horizon $H = 11$, `val/feat`, `val/feat_last`, and `val/persist_feat` stay directly comparable across all 150 epochs (even as the training curriculum `max_ar` grows from 1 to 10), and every epoch competes for `best.pth` (lowest `val/feat`). *(Note: the earlier logged `vino7_k8` run [84a81bae](https://forge.coreweave.com/wandb/bcoispeau-ethz/feature-3dws/runs/84a81bae) predates this fix—in that run, validation used the current training `max_ar` on the first 160 sequential windows from episodes 9 and 19, causing validation curves to jump at epochs 10, 20, 30, 40, and 50.)*
 
 ### How to read the dynamics validation curves
 

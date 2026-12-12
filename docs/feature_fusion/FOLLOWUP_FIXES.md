@@ -4,23 +4,31 @@ Remaining items from the audit of `DESIGN.md` and `TRAINING.MD` that require Eul
 
 ---
 
-## 1. Retrain with `fixed_empty=True` on Euler
+## 1. Finish the `vino7_k8_fixed_empty` pipeline on Euler (Stages 5–7)
 
 **Why it matters:**  
-In the original `vino7_k8` run, empty voxels (~96% of the $64 \times 64 \times 32$ grid) passed through `FeatureEncoderBranch.head`'s `GroupNorm` with zero input. Because `GroupNorm` statistics depend on the occupied voxels in each frame, the empty-cell latent vector drifted from frame to frame. The dynamics model then wasted capacity predicting background drift, and the $3 \times 3 \times 3$ conv feature decoder is sensitive to empty neighbours.
+In the original `vino7_k8` run, empty voxels (~96% of the $64 \times 64 \times 32$ grid) passed through `FeatureEncoderBranch.head`'s `GroupNorm` with zero input, causing frame-to-frame empty-cell drift.
 
 **Current state:**
-- `fixed_empty=True` (setting all empty cells to $(1, \dots, 1)/\sqrt{k}$) is already committed on `feature-branch` (`a88b89a`).
-- `vino7_k8` and `fdyn_vino7_k8` were trained **before** this change.
+- `fixed_empty=True` is committed on `feature-branch` (`a88b89a`).
+- **Stage 1 AE (`vino7_k8_fixed_empty`) is already finished** on Euler (W&B run `69dea11a`, `/cluster/scratch/bcoispeau/feature3dws/runs/vino7_k8_fixed_empty`): 40 epochs, `val/loss = 0.2737`, `val/cos = 0.923`, `val/cos_centred = 0.874`.
+- **Stages 5–7 (export latents, feature dynamics, evaluation) have not been logged yet.**
 
-**What to do:**
-1. Pull `feature-branch` on Euler and run `pytest -q tests/test_feature_branch.py`.
-2. Start a **new** Stage 1 AE run (cannot `--resume` old checkpoints; use a new `NAME`, e.g., `vino7_k8_fe`):
+**What to do on Euler:**
+1. Pull `feature-branch` (to pick up the improved fixed-horizon all-episode dynamics validation) and verify `$RUNS/vino7_k8_fixed_empty/checkpoints/best.pth` is still on `$SCRATCH` (watch the 15-day scratch purge).
+2. Export latents (if `$LAT/vino7_k8_fixed_empty/{train,val}` does not already exist):
    ```bash
-   sbatch --export=ALL,NAME=vino7_k8_fe,K=8 jobs/euler/05_train_feature_ae.sbatch
+   E=$(sbatch --parsable --export=ALL,NAME=vino7_k8_fixed_empty jobs/euler/06_export.sbatch)
    ```
-3. Re-export latents (`06_export.sbatch`), retrain feature dynamics (`07_train_feature_dynamics.sbatch`), and re-run evaluation (`08_eval.sbatch`).
-4. Update `docs/feature_fusion/IMPLEMENTATION.md` (lines 69–70, which still describe the old zero-input empty-cell behaviour) and update `TRAINING.MD` with the new run's metrics once trained.
+3. Train feature dynamics (chained after export):
+   ```bash
+   D=$(sbatch --parsable --dependency=afterok:$E --export=ALL,NAME=fdyn_vino7_k8_fixed_empty,LATENTS=vino7_k8_fixed_empty jobs/euler/07_train_feature_dynamics.sbatch)
+   ```
+4. Evaluate (chained after dynamics):
+   ```bash
+   sbatch --dependency=afterok:$D --export=ALL,FEATRUN=vino7_k8_fixed_empty jobs/euler/08_eval.sbatch
+   ```
+5. Update `docs/feature_fusion/IMPLEMENTATION.md` (lines 69–70, old empty-cell description) and `TRAINING.MD` with the new run's metrics once done.
 
 ---
 
