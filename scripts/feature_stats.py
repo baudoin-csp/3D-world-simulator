@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from datasets.point_features import PointFeatures, cell_index, point_level_cos  # noqa: E402
 from tasks import TASKS  # noqa: E402
 
-KS = (1, 2, 4, 8, 16, 32, 64)
+KS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 
 def split_episodes(root):
@@ -145,9 +145,10 @@ def neighbour_check(pf, eps, n_frames, n_points=4000, seed=0):
 def val_metrics(pf, eps, n_frames, mu, V):
     """Mean-baseline, linear-oracle and ceiling cosines on validation cells."""
     mu_hat = unit(mu)
+    ks = [k for k in KS if k <= V.shape[1]]
     acc = {"mean_baseline_cos": 0.0, "g_sq": 0.0}
     ceil = {"ceiling_point_cos": [], "ceiling_point_cos_centred": [], "mean_baseline_point_cos": []}
-    for k in KS:
+    for k in ks:
         acc[f"oracle_k{k}_cos"] = acc[f"oracle_k{k}_gcos"] = acc[f"oracle_k{k}_sq"] = 0.0
     n = 0
     for ep in eps:
@@ -162,8 +163,8 @@ def val_metrics(pf, eps, n_frames, mu, V):
             ceil["mean_baseline_point_cos"].append(point_level_cos(np.broadcast_to(mu_hat, tgt.shape), pair_cell, pair_vec, pair_w))
             acc["mean_baseline_cos"] += float((tgt @ mu_hat).sum())
             acc["g_sq"] += float((g**2).sum())
-            proj = g @ V  # (M, 64)
-            for k in KS:
+            proj = g @ V  # (M, n_components)
+            for k in ks:
                 gh = proj[:, :k] @ V[:, :k].T
                 acc[f"oracle_k{k}_cos"] += float((unit(gh + mu) * tgt).sum())
                 acc[f"oracle_k{k}_gcos"] += float((unit(gh) * unit(g)).sum())
@@ -245,7 +246,7 @@ def main():
     p.add_argument("--dataset", default=None, help="default: the task's dataset")
     p.add_argument("--out", required=True, help="npz with mu, eigvals, components; a .json report is written beside it")
     p.add_argument("--frames-per-episode", type=int, default=12, help="frames sampled per episode, 0 = all")
-    p.add_argument("--n-components", type=int, default=64)
+    p.add_argument("--n-components", type=int, default=128)
     p.add_argument("--check-alignment", action="store_true")
     p.add_argument("--align-episodes", type=int, default=0, help="episodes checked for alignment, 0 = all")
     p.add_argument("--align-frames", type=int, default=4, help="frames per episode for the IoU / Chamfer check")
@@ -278,7 +279,7 @@ def main():
     v = report["val"]
     print(f"  val: ceiling (point level) {v['ceiling_point_cos']:.3f}, centred {v['ceiling_point_cos_centred']:.3f}", flush=True)
     print(f"  val: mean baseline cos {v['mean_baseline_cos']:.3f}; linear oracle cos " +
-          ", ".join(f"k{k} {v[f'oracle_k{k}_cos']:.3f}" for k in KS), flush=True)
+          ", ".join(f"k{k} {v[f'oracle_k{k}_cos']:.3f}" for k in KS if f"oracle_k{k}_cos" in v), flush=True)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(out, mu=mu.astype(np.float32), eigvals=ev.astype(np.float32), components=V.T.astype(np.float32),

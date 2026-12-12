@@ -225,6 +225,9 @@ def main():
         for k, v in model.state_dict().items():  # the starting model must not have moved
             if k in frozen and not torch.equal(v, frozen[k]):
                 raise RuntimeError(f"frozen tensor {k} changed")
+        is_best = vs["loss"] < best
+        if is_best:
+            best = vs["loss"]
         ck = dict(
             model_state_dict=model.state_dict(),
             seed_head_state_dict=init_ck["seed_head_state_dict"],
@@ -241,8 +244,7 @@ def main():
                       feature_stats=str(a.feature_stats)),
         )
         torch.save(ck, out / "checkpoints" / "latest.pth")
-        if vs["loss"] < best:
-            best = ck["best_val_loss"] = vs["loss"]
+        if is_best:
             torch.save(ck, out / "checkpoints" / "best.pth")
         if (epoch + 1) % a.save_interval == 0:
             torch.save(ck, out / "checkpoints" / f"model_{epoch}.pth")

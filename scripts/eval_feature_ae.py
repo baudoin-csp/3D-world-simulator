@@ -1,4 +1,4 @@
-"""Evaluate autoencoders on one fixed list of validation frames (questions 1 to 4 and 6 of AGENT_INSTRUCTIONS.md).
+"""Evaluate autoencoders on one fixed list of validation frames (see docs/feature_fusion/DESIGN.md).
 
 Every run named with --run is scored on the same frames, with the same random point subsets:
 
@@ -52,7 +52,7 @@ import wandb_run  # noqa: E402
 
 CLASSES = ("scene", "arm", "gripper", "object")
 COUNT_BINS = ((1, 1), (2, 4), (5, 16), (17, 64), (65, 10**9))
-KS = (1, 2, 4, 8, 16, 32, 64)
+KS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 
 # ----------------------------------------------------------------------------------------------------------------- setup

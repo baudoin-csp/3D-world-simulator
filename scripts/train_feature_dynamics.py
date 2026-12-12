@@ -257,12 +257,14 @@ def main():
         if "gpu_mem_gb" in rec:
             logd["sys/gpu_mem_gb"] = rec["gpu_mem_gb"]
         run.log(logd, step=epoch)
+        is_best = val < best
+        if is_best:
+            best = val
         ck = dict(model_state_dict=raw.state_dict(), optimizer_state_dict=opt.state_dict(), epoch=epoch, best_val=best,
                   action_mean=amean, action_std=astd,
                   args=dict(vars(a), latent_groups=list(groups), role="feature", geo_model=str(a.geo_model)))
         torch.save(ck, out / "checkpoints" / "latest.pth")
-        if val < best:
-            best = ck["best_val"] = val
+        if is_best:
             torch.save(ck, out / "checkpoints" / "best.pth")
         if (epoch + 1) % a.save_interval == 0:
             torch.save(ck, out / "checkpoints" / f"model_{epoch}.pth")

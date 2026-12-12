@@ -1,4 +1,4 @@
-"""Evaluate dynamics models by open-loop rollouts on the validation latents (question 5 of AGENT_INSTRUCTIONS.md).
+"""Evaluate dynamics models by open-loop rollouts on the validation latents (see docs/feature_fusion/DESIGN.md).
 
 A model is a latent folder, a dynamics checkpoint and the autoencoder that made the latents; for the feature model,
 also the feature dynamics checkpoint (train_feature_dynamics.py): then geometry and colour come from the (frozen)
