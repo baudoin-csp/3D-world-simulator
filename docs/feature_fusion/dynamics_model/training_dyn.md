@@ -67,7 +67,7 @@ $$
 
 **Curriculum learning.** All batches within an epoch use the same `max_ar`, but `max_ar` grows over training: the model first learns short rollouts, then progressively longer ones. Training runs for **150 epochs**, and `max_ar` follows the schedule `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (so the predicted horizon $H = 1 + \text{max\_ar}$ steps through **2, 3, 5, 7, 9, 11**). Since $X_b$ sums one loss per predicted frame, `train/loss` jumps whenever $H$ grows.
 
-In W&B, plot `train/max_ar` alongside `train/loss`, and read the epoch on the bottom axis (**Step**, counted from 0). Read the loss trend within each `train/max_ar` bin. The local `metrics.jsonl` records the same curves as `max_ar` and `train` for each `epoch`. [Dynamics training code](../../../scripts/train_feature_dynamics.py)
+In W&B, plot `train/max_ar` alongside `train/loss`, and read the epoch on the bottom axis (**Step**, counted from 0). Read the loss trend within each `train/max_ar` bin. The local `metrics.jsonl` records the same curves as `max_ar` and `train` for each `epoch`.
 
 <details>
 <summary>Initialisation &amp; optimisation details (Stage 2)</summary>
@@ -92,7 +92,7 @@ In W&B, plot `train/max_ar` alongside `train/loss`, and read the epoch on the bo
 
 ### What happens after each dynamics epoch?
 
-An epoch is 500 weight updates, one per batch of four training windows (see *4. One epoch* above). After each epoch, the trainer holds the new weights fixed and evaluates **160 validation windows** at the **final horizon** (`val_max_ar = max(ar_schedule) = 10`, $H = 11$ predicted frames), with a fixed RNG seed (`val_seed = seed`) for deterministic future-slot noise. The 160 windows are chosen once at startup by `select_val_indices` in [`train_feature_dynamics.py`](../../../scripts/train_feature_dynamics.py), spread evenly across all **17 validation episodes** and evenly across each episode's valid start frames (so the same 160 rollouts of 11 future frames are scored after every epoch).
+An epoch is 500 weight updates, one per batch of four training windows (see *4. One epoch* above). After each epoch, the trainer holds the new weights fixed and evaluates **160 validation windows** at the **final horizon** (`val_max_ar = max(ar_schedule) = 10`, $H = 11$ predicted frames), with a fixed RNG seed (`val_seed = seed`) for deterministic future-slot noise. The 160 windows are chosen once at startup, spread evenly across all **17 validation episodes** and evenly across each episode's valid start frames (so the same 160 rollouts of 11 future frames are scored after every epoch).
 
 Because validation always uses the final horizon $H = 11$, `val/feat`, `val/feat_last`, and `val/persist_feat` stay directly comparable across all 150 epochs (even as the training curriculum `max_ar` grows from 1 to 10), and every epoch competes for `best.pth` (lowest `val/feat`).
 

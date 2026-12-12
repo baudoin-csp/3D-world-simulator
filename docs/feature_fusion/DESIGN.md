@@ -116,6 +116,5 @@ cloud, no sparse convolution and no rendering.
   encoded again with the extended autoencoder to save all $8 + k$. Each group (geometry 4, colour 4, feature $k$) is
   scaled to unit length separately. The existing decoder must be given the first 8 channels only, `z[:, :8]`.
 - **Reading features out of a rollout.** At test time, run the feature decoder on predicted latents at cells the geometry
-  decoder predicts as occupied (`WorldModel.decode_features`). During offline rollout evaluation
-  (`scripts/eval_feature_dynamics.py`), features are decoded at the ground-truth occupied cells of the actual frame so
+  decoder predicts as occupied (`WorldModel.decode_features`). During offline rollout evaluation, features are decoded at the ground-truth occupied cells of the actual frame so
   they can be compared directly against that frame's observed VINO features.

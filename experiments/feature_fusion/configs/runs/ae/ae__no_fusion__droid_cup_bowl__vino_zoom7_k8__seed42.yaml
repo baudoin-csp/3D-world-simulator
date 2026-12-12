@@ -1,0 +1,9 @@
+# Baseline Stage-1 AE run card: ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed42
+extends:
+  - ../../defaults/ae.yaml
+  - ../../axes/tasks/droid_cup_bowl.yaml
+  - ../../axes/features/vino_zoom7.yaml
+  - ../../axes/fusion/no_fusion.yaml
+
+feat_k: 8
+seed: 42

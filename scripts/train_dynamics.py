@@ -12,7 +12,6 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from datasets.latent_seq import LatentSeqDataset
 from models.dynamics_coarse3d import CoarseDynamics3D
-import wandb_run
 
 MAX_HIST_NOISE, INFER_HIST_NOISE, DISCOUNT = 0.4, 0.1, 0.95
 
@@ -174,7 +173,6 @@ def main():
         help="start from a dynamics checkpoint trained on fewer latent channels (geometry + colour); "
         "its weights are copied onto those channels and the feature channels start fresh",
     )
-    wandb_run.add_args(p)
     a = p.parse_args()
     if a.seed is not None:
         random.seed(a.seed)
@@ -232,7 +230,6 @@ def main():
             raise ValueError(f"--init-expand: tensors not mapped: {skipped}")
         raw.load_state_dict(state)
         print(f"init-expand: {len(loaded)} tensors from {a.init_expand} ({c_old} -> {C} channels)", flush=True)
-    run = wandb_run.Run(a, dict(vars(a), latent_groups=list(groups), latent_channels=C), out, "dynamics")
     for epoch in range(start, a.ar_schedule_epochs[-1]):
         model.train()
         max_ar = next((ar for end, ar in zip(a.ar_schedule_epochs, a.ar_schedule) if epoch < end), a.ar_schedule[-1])
@@ -271,11 +268,6 @@ def main():
             rec["gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 2**30
         with open(out / "metrics.jsonl", "a") as fh:
             fh.write(json.dumps(rec) + "\n")
-        logd = {"train/loss": rec["train"], "train/max_ar": max_ar, "train/iters_per_s": rec["iters_per_s"]}
-        logd.update({f"val/{k}": v for k, v in vs.items()})
-        if "gpu_mem_gb" in rec:
-            logd["sys/gpu_mem_gb"] = rec["gpu_mem_gb"]
-        run.log(logd, step=epoch)
         ck = dict(
             model_state_dict=raw.state_dict(),
             optimizer_state_dict=opt.state_dict(),
@@ -291,8 +283,6 @@ def main():
             torch.save(ck, out / "checkpoints" / "best.pth")
         if (epoch + 1) % a.save_interval == 0:
             torch.save(ck, out / "checkpoints" / f"model_{epoch}.pth")
-    run.summary(dict(best_val=best))
-    run.finish()
 
 
 if __name__ == "__main__":

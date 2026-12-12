@@ -88,7 +88,7 @@ research-cvg/droid-3dws-checkpoints/
     └── droid_cup_bowl/
         └── no_fusion/
             ├── ae/
-            │   └── ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed0/
+            │   └── ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed42/
             │       ├── config.yaml                                # Exact resolved config + git SHA + W&B run ID/URL
             │       ├── metrics.jsonl
             │       ├── pca_val.json                               # PCA k=1..128 vs AE on exact same 390 val frames
@@ -97,7 +97,7 @@ research-cvg/droid-3dws-checkpoints/
             │       │   └── latest.pth
             │       └── plots/                                     # Exported training & pca_vs_ae figures
             └── dyn/                                               # Stage 2 (later; config references parent AE run ID)
-                └── dyn__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed0/
+                └── dyn__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed42/
                     ├── config.yaml
                     ├── metrics.jsonl
                     ├── checkpoints/
@@ -128,7 +128,7 @@ experiments/
     │   │       └── no_fusion.yaml             # fusion=no_fusion, frozen_base=true, base_ae=ae_run_a
     │   └── runs/                              # Thin experiment cards composing axes + any ablations
     │       ├── ae/
-    │       │   └── ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed0.yaml
+    │       │   └── ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed42.yaml
     │       └── dyn/                           # Stage 2 run cards (later)
     ├── jobs/
     │   ├── env.sh                             # Cluster paths ($SCRATCH, $DATA, $FEAT, $BASE_CKPT, W&B, HF)
@@ -154,7 +154,7 @@ experiments/
 4. **Feature backbone:** `vino` | `utonia`
 5. **Feature zoom:** `zoom7` (later: `zoom5`, `zoom6`, `zoom8`, …)
 6. **Feature code width $k$:** `k8` (ablations: `k4`, `k8`, `k16`, `k32`)
-7. **Seed:** `seed0` (multi-seed: `seed0`, `seed1`, `seed2`)
+7. **Seed:** `seed42` (multi-seed: `seed43`, `seed44`, `seed44`)
 
 **Stage 1 (AE) Ablation Axes (defaults omitted from run name; appended only when varied):**
 - **Empty-cell code:** default `fixed_empty=True` vs. `learned`
@@ -175,7 +175,7 @@ experiments/
 
 ### Run Naming & W&B Metadata
 - **Pattern:** `<stage>__<fusion>__<task>__<feat>_zoom<zoom>_k<k>[__<ablation>]__seed<seed>`
-- **Baseline AE run:** `ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed0`
-- **Baseline Dynamics run (later):** `dyn__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed0`
-- **Ablation example:** `ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__noise0.10__seed0`
-- **W&B metadata:** `project = feature-3dws`, `group = droid_cup_bowl/no_fusion/ae`, `job_type = train_ae`, `tags = ["droid_cup_bowl", "no_fusion", "ae", "vino", "zoom7", "k8", "baseline", "seed0"]`.
+- **Baseline AE run:** `ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed42`
+- **Baseline Dynamics run (later):** `dyn__no_fusion__droid_cup_bowl__vino_zoom7_k8__seed42`
+- **Ablation example:** `ae__no_fusion__droid_cup_bowl__vino_zoom7_k8__noise0.10__seed42`
+- **W&B metadata:** `project = feature-3dws`, `group = droid_cup_bowl/no_fusion/ae`, `job_type = train_ae`, `tags = ["droid_cup_bowl", "no_fusion", "ae", "vino", "zoom7", "k8", "baseline", "seed42"]`.

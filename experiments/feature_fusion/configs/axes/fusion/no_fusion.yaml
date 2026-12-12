@@ -1,0 +1,6 @@
+# Fusion axis: no_fusion (frozen base AE, isolated feature branch)
+fusion: no_fusion
+frozen_base: true
+base_ae: ae_run_a
+base_ae_checkpoint: best.pth
+base_ae_relpath: ae_run_a/run/checkpoints/best.pth

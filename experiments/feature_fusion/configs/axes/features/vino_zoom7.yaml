@@ -1,0 +1,6 @@
+# Feature axis: VINO zoom-7 (D=768)
+feature_model: vino
+feature_zoom: 7
+feature_dim: 768
+feature_dataset_repo: research-cvg/droid-cup-in-bowl-point-features
+stats_relpath: stats/{task}/{feature_model}_zoom{feature_zoom}/stats.npz

@@ -1,0 +1,68 @@
+# Stage-1 Feature Autoencoder defaults (all parameters explicitly defined here).
+stage: ae
+seed: 42
+
+# Feature branch & decoder architecture
+feat_k: 8
+feat_proj: 64
+feat_hidden: 64
+decoder_mid: 64
+decoder_ctx: 128
+decoder_hidden: 256
+
+# Stage-1 ablation axes (defaults omitted from run name)
+fixed_empty: true
+beta_feat: 1.0
+target_centring: centered
+latent_norm: unit
+noise: 0.03
+base_ae: ae_run_a
+base_ae_checkpoint: best.pth
+
+# Optimization
+n_epochs: 50
+iters_per_epoch: 1000
+batch_size: 8
+lr: 5.0e-4
+min_lr: 2.0e-5
+weight_decay: 1.0e-4
+warmup_epochs: 1
+grad_clip: 1.0
+
+# Validation, PCA comparison & DataLoader
+val_stride: 5
+val_batch_size: 8
+val_use_sor_filter: true
+num_workers: 10
+pin_memory: true
+lr_log_interval: 10
+pca_ks: [1, 2, 4, 8, 16, 32, 64, 128]
+
+# Feature statistics & alignment checks
+stats:
+  frames_per_episode: 12
+  n_components: 128
+  check_alignment: true
+  align_episodes: 0
+  align_frames: 4
+  align_shift: 3
+  align_points: 20000
+
+# Checkpointing
+checkpointing:
+  save_best: true
+  save_latest: true
+
+# Weights & Biases logging
+wandb:
+  enabled: true
+  entity: bcoispeau-ethz
+  project: feature-3dws
+  job_type: train_ae
+  setup_workspace: true
+  workspace_name: "AE Feature Fusion"
+
+# Hugging Face Hub storage
+hf:
+  repo_id: research-cvg/droid-3dws-checkpoints
+  repo_type: model

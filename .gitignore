@@ -237,5 +237,8 @@ release/
 # upstream tracks env/ (spconv build script)
 !env/
 
+# Track experiment run config cards (runs/ above is for training output dirs)
+!experiments/feature_fusion/configs/runs/
+
 # Run results copied from Euler
 results/

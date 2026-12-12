@@ -8,7 +8,7 @@
    - Three layers are widened (`expand_state`), not two: **two input entry points** (`enc0.0` for the 3D spatial U-Net and `lat` for per-frame temporal-attention tokens) plus **one output layer** (`out`) — see [training_dyn.md](training_dyn.md).
    - All other weights (and the original geo/col slices of those three layers) are copied verbatim from `dyn_100pct`; only the newly added slices for the 8 feature channels are randomly initialised.
 3. **Training and unused outputs:**
-   - You are right: **all weights** of the second model (including the copied ones) are trained end-to-end, with an object-weighted MSE loss applied **only to the 8 feature channels** (`cw = [0..0, 1..1]` in [train_feature_dynamics.py](../../../scripts/train_feature_dynamics.py#L203)).
+   - You are right: **all weights** of the second model (including the copied ones) are trained end-to-end, with an object-weighted MSE loss applied **only to the 8 feature channels** (`cw = [0..0, 1..1]`).
    - Its first 8 output channels only exist because `CoarseDynamics3D` assumes `in_channels == out_channels == 16`; they receive zero gradient, are discarded (`f[:, :, 8:]`), and are never used or measured. (The `val/geo` and `val/col` values logged during validation measure the frozen `dyn_100pct`.)
 
 ---

@@ -35,7 +35,6 @@ from models.losses import (
 from models.seed_upsample import two_round_chamfer_loss
 from models.tactile import PAD_SAMPLES_PER_PAD, dense_pad, fire_color, rasterise, surface_loss
 from tasks import TASKS
-import wandb_run
 
 N_POINTS = 673000
 TACTILE_CACHE = {}
@@ -164,7 +163,7 @@ def render_losses(m, fg, rcams, dcams):
         use_ssim=True,
         bg=bg,
     )
-    if getattr(m, "stash", None) is not None:  # evaluation (scripts/eval_feature_ae.py) reads the renders
+    if getattr(m, "stash", None) is not None:  # optional evaluation stash for renders
         m.stash["rends"] = rends
     carve = depth = torch.zeros((), device=m.device)
     if dcams:
@@ -427,12 +426,11 @@ def main():
     p.add_argument("--features-root", default=None, help="local copy of research-cvg/droid-cup-in-bowl-point-features")
     p.add_argument("--feature-model", default="vino", choices=("vino", "utonia"))
     p.add_argument("--feature-zoom", type=int, default=7)
-    p.add_argument("--feature-stats", default=None, help="feature_stats.npz from scripts/feature_stats.py (holds mu)")
+    p.add_argument("--feature-stats", default=None, help="stats.npz from experiments/feature_fusion/scripts/feature_stats.py (holds mu)")
     p.add_argument("--lambda-feat", type=float, default=1.0)
     p.add_argument("--beta-feat", type=float, default=1.0)
     p.add_argument("--feat-ramp-epochs", type=int, default=5)
     p.add_argument("--feat-max-cells", type=int, default=60000, help="cells per step in the feature loss (random subset above)")
-    wandb_run.add_args(p)
     a = p.parse_args()
     if a.seed is not None:
         random.seed(a.seed)
@@ -545,7 +543,6 @@ def main():
         feat_max_cells=a.feat_max_cells,
         last_terms={},
     )
-    run = wandb_run.Run(a, dict(vars(a), feat=feat_cfg, task_cfg=T), out, job_type="autoencoder")
     pa, pb = a.phase_a, a.phase_a + a.phase_b
     val = None
     for epoch in range(start, a.n_epochs):
@@ -565,10 +562,6 @@ def main():
             rec["gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 1e9
         with open(out / "metrics.jsonl", "a") as f:
             f.write(json.dumps(rec) + "\n")
-        log = {"train/core": train, "val/core": val, "lr": rec["lr"], "gpu_mem_gb": rec.get("gpu_mem_gb", 0.0), "epoch": epoch}
-        log.update({f"train/{k}": v for k, v in train_terms.items()})
-        log.update({f"val/{k}": v for k, v in val_terms.items()})
-        run.log(log, step=epoch)
         ck = dict(
             model_state_dict=model.state_dict(),
             seed_head_state_dict=head.state_dict(),
@@ -590,7 +583,6 @@ def main():
             torch.save(ck, out / "checkpoints" / "best.pth")
         if (epoch + 1) % a.save_interval == 0:
             torch.save(ck, out / "checkpoints" / f"model_{epoch}.pth")
-    run.finish()
 
 
 if __name__ == "__main__":
