@@ -1,0 +1,105 @@
+# Stage-2 Feature Dynamics defaults (all parameters explicitly defined here).
+stage: dyn
+seed: 42
+
+# Architecture & rollout structure
+feat_k: 8
+n_history: 8
+n_future: 1
+dyn_width: 56
+action_emb_dim: 128
+n_time_blocks: 2
+n_levels: 3
+film: true
+compile: true
+
+# Parent Stage-1 AE provenance (null -> matched baseline ae__<fusion>__<task>__<feature_model>_zoom<feature_zoom>_k<feat_k>__seed<parent_ae_seed>)
+parent_ae_run: null
+parent_ae_seed: 42
+parent_ae_checkpoint: best.pth
+parent_ae_tag: null
+
+# Stage-2 ablation axes (defaults omitted from run name)
+future_geo: pred                  # pred | gt
+init_mode: init_expand            # init_expand | scratch
+object_alpha: 20.0
+ar_schedule_name: ar10            # ar10 | ar5 | ar10_slow | no_curr
+max_hist_noise: 0.4
+infer_hist_noise: 0.1
+future_slot_noise_cond: 1.0
+rollout_renorm: off               # off | feedback | decode_only
+discount: 0.95
+lr_schedule: const                # const | cosine
+n_epochs: 150
+base_dyn: dyn_100pct
+base_dyn_checkpoint: latest.pth
+
+# Curriculum presets (start_epochs defines the first epoch where each max_ar applies)
+ar_presets:
+  ar10:
+    values: [1, 2, 4, 6, 8, 10]
+    start_epochs: [0, 10, 20, 30, 40, 50]
+  ar5:
+    values: [1, 2, 3, 4, 5]
+    start_epochs: [0, 10, 20, 30, 40]
+  ar10_slow:
+    values: [1, 2, 4, 6, 8, 10]
+    start_epochs: [0, 20, 40, 60, 80, 100]
+  no_curr:
+    values: [10]
+    start_epochs: [0]
+
+# Optimization
+iters_per_epoch: 500
+batch_size: 4
+lr: 8.0e-5
+min_lr: 1.0e-5
+warmup_epochs: 0
+weight_decay: 1.0e-4
+grad_clip: 10.0
+bf16: true
+beta_feat: 1.0
+
+# Validation, train_eval, and periodic 768-D decoded evaluation
+val_max_ar: 10
+val_windows: 160
+train_eval_windows: 64
+val_batch_size: 4
+decode_eval_interval: 5
+decode_cell_chunk: 32
+num_workers: 6
+pin_memory: true
+lr_log_interval: 50
+
+# Offline qualitative PCA RGB rollout videos (best.pth only)
+videos:
+  enabled: true
+  n_windows: 6
+  fps: 5.0
+  panel_width: 360
+  panel_height: 320
+  cam_az_deg: auto
+  cam_el_deg: 28.0
+  cam_radius: 0.85
+  cam_fov_deg: 46.0
+  point_radius_px: 2
+  render_pred_occ: false
+
+# Checkpointing
+checkpointing:
+  save_best: true
+  save_latest: true
+
+# Weights & Biases logging
+wandb:
+  enabled: true
+  entity: bcoispeau-ethz
+  project: feature-3dws
+  job_type: train_dyn
+  setup_workspace: true
+  workspace_name: "Dynamics Feature Fusion"
+
+# Hugging Face Hub storage
+hf:
+  repo_id: research-cvg/droid-3dws-checkpoints
+  repo_type: model

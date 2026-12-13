@@ -18,6 +18,8 @@ QUERY_CHOICES = (
     "run_name",
     "rel_exp_dir",
     "rel_stats_dir",
+    "parent_ae_run",
+    "rel_parent_ae_dir",
     "dataset",
     "hf_repo",
     "hf_repo_type",
@@ -334,6 +336,50 @@ def resolve_base_ckpt_path(cfg: dict[str, Any], base_ckpt_root: str | Path) -> P
     return direct
 
 
+def resolve_parent_ae_run_name(cfg: dict[str, Any]) -> str:
+    """Resolve parent Stage-1 AE run name from explicit config or matched core axes."""
+    explicit = cfg.get("parent_ae_run")
+    if explicit:
+        return str(explicit)
+    parent_seed = cfg.get("parent_ae_seed", 42)
+    return "__".join(
+        [
+            "ae",
+            str(cfg["fusion"]),
+            str(cfg["task"]),
+            f"{cfg['feature_model']}_zoom{cfg['feature_zoom']}_k{cfg['feat_k']}",
+            f"seed{parent_seed}",
+        ]
+    )
+
+
+def relative_parent_ae_dir(cfg: dict[str, Any]) -> Path:
+    """Return relative directory for the parent Stage-1 AE run under EXP_ROOT / HF repo."""
+    return Path("experiments") / str(cfg["task"]) / str(cfg["fusion"]) / "ae" / resolve_parent_ae_run_name(cfg)
+
+
+def resolve_parent_ae_ckpt_path(
+    cfg: dict[str, Any],
+    exp_root: str | Path | None = None,
+    base_ckpt_root: str | Path | None = None,
+) -> Path:
+    """Resolve the frozen parent Stage-1 AE checkpoint path."""
+    ckpt_name = str(cfg.get("parent_ae_checkpoint", "best.pth"))
+    direct = Path(ckpt_name)
+    if direct.is_file():
+        return direct
+    rel = relative_parent_ae_dir(cfg) / "checkpoints" / ckpt_name
+    candidates: list[Path] = []
+    if exp_root is not None:
+        candidates.append(Path(exp_root) / rel)
+    if base_ckpt_root is not None:
+        candidates.append(Path(base_ckpt_root) / rel)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return candidates[0] if candidates else rel
+
+
 def _resolve_base_dyn_relpath(cfg: dict[str, Any]) -> str:
     base_dyn = str(cfg.get("base_dyn", "dyn_100pct"))
     ckpt = str(cfg.get("base_dyn_checkpoint", "latest.pth"))
@@ -349,15 +395,20 @@ def _resolve_base_dyn_relpath(cfg: dict[str, Any]) -> str:
 
 def resolve_base_dyn_ckpt_path(cfg: dict[str, Any], base_ckpt_root: str | Path) -> Path:
     """Resolve the frozen base dynamics checkpoint path under ``base_ckpt_root``."""
+    base_dyn = str(cfg.get("base_dyn", "dyn_100pct"))
+    ckpt = str(cfg.get("base_dyn_checkpoint", "latest.pth"))
     root = Path(base_ckpt_root)
     rel = Path(_resolve_base_dyn_relpath(cfg))
-    direct = root / rel
-    if direct.exists():
-        return direct
-    under_base = root / "base" / rel
-    if under_base.exists():
-        return under_base
-    return direct
+    candidates = [
+        root / rel,
+        root / "base" / rel,
+        root / base_dyn / "checkpoints" / ckpt,
+        root / "base" / base_dyn / "checkpoints" / ckpt,
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return candidates[0]
 
 
 def git_info(repo_root: str | Path = REPO_ROOT) -> dict[str, Any]:
@@ -412,6 +463,10 @@ def _query_value(cfg: dict[str, Any], query: str) -> str:
         return str(relative_experiment_dir(cfg))
     if query == "rel_stats_dir":
         return str(relative_stats_dir(cfg))
+    if query == "parent_ae_run":
+        return resolve_parent_ae_run_name(cfg)
+    if query == "rel_parent_ae_dir":
+        return str(relative_parent_ae_dir(cfg))
     if query == "dataset":
         return str(cfg["dataset"])
     if query == "hf_repo":

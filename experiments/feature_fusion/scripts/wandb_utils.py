@@ -32,6 +32,70 @@ PCA_TABLE_COLUMNS = [
     "mean_baseline_cos",
 ]
 
+DYN_WANDB_EPOCH_KEYS: tuple[str, ...] = (
+    "train/loss",
+    "train_eval/feat_weighted",
+    "train_eval/feat_moving",
+    "train_eval/feat_object",
+    "train_eval/cos_centred_moving",
+    "latent_mse/feat_weighted",
+    "latent_mse/feat",
+    "latent_mse/all",
+    "latent_mse/moving",
+    "latent_mse/static",
+    "latent_mse/object",
+    "latent_mse/newly_occupied",
+    "latent_mse/vacated",
+    "latent_mse/empty_static",
+    "latent_mse/persist_moving",
+    "latent_mse/persist_object",
+    "horizon/h1_moving",
+    "horizon/h6_moving",
+    "horizon/h11_moving",
+    "horizon/h1_object",
+    "horizon/h6_object",
+    "horizon/h11_object",
+    "latent_health/cos_all",
+    "latent_health/cos_moving",
+    "latent_health/cos_static",
+    "latent_health/cos_object",
+    "latent_health/norm_h1_moving",
+    "latent_health/norm_h11_moving",
+    "latent_health/norm_h11_occupied",
+    "latent_health/norm_h11_empty",
+    "decoded/cos_centred",
+    "decoded/cos_centred_moving",
+    "decoded/cos_centred_static",
+    "decoded/cos_centred_object",
+    "decoded/cos_centred_newly_occupied",
+    "decoded/cos_centred_h11_moving",
+    "decoded/cos_centred_renorm_moving",
+    "decoded/cos_centred_renorm_object",
+    "decoded/cos_moving",
+    "decoded/persist_cos_centred_moving",
+    "decoded/ae_recon_cos_centred_moving",
+    "decoded/persist_cos_moving",
+    "decoded/ae_recon_cos_moving",
+    "decoded/cos_mean_baseline",
+    "decoded/dec_l2_all",
+    "decoded/dec_l2_moving",
+    "decoded/dec_l2_object",
+    "opt/backbone_drift",
+    "opt/max_ar",
+)
+
+HORIZON_TABLE_COLUMNS = [
+    "h",
+    "horizon_s",
+    "variant",
+    "split",
+    "latent_mse",
+    "latent_cos",
+    "cos_centred",
+    "cos",
+    "dec_l2",
+]
+
 
 def _get_or_create_run_id(out_dir: str | Path) -> str:
     """Persist one 8-char UUID run ID per output directory for seamless resume."""
@@ -370,6 +434,76 @@ class WandbTracker:
     def summary(self, metrics_dict: dict[str, Any]) -> None:
         if self.run is not None and metrics_dict:
             self.run.summary.update(metrics_dict)
+
+    def log_dyn_epoch(self, epoch: int, epoch_payload: dict[str, Any]) -> None:
+        """Log curated Stage-2 topic-prefixed scalar curves against ``epoch``."""
+        if self.run is None:
+            return
+        payload: dict[str, Any] = {"epoch": int(epoch)}
+        for key in DYN_WANDB_EPOCH_KEYS:
+            if key in epoch_payload:
+                fval = _opt_float(epoch_payload[key])
+                if fval is not None:
+                    payload[key] = fval
+        self.run.log(payload)
+
+    def log_dyn_final(
+        self,
+        horizon_val: dict[str, Any] | None = None,
+        horizon_png: str | Path | None = None,
+        overview_png: str | Path | None = None,
+        video_paths: list[str | Path] | None = None,
+        summary_metrics: dict[str, Any] | None = None,
+    ) -> None:
+        """Log Stage-2 final horizon table, figures, qualitative PCA videos, and summary metrics."""
+        if self.run is None:
+            return
+
+        payload: dict[str, Any] = {}
+        if horizon_val:
+            variants_node = horizon_val.get("variants", {})
+            rows: list[list[Any]] = []
+            fps = float(horizon_val.get("fps", 15.0))
+            for variant_name in ("pred", "pred_renorm", "persist", "ae_recon", "oracle_geo"):
+                v_node = variants_node.get(variant_name, {})
+                per_step = v_node.get("per_step", {})
+                for h_key in sorted(per_step.keys(), key=lambda x: int(x)):
+                    h_int = int(h_key)
+                    step_m = per_step[h_key]
+                    for split in ("all", "moving", "object", "static"):
+                        rows.append(
+                            [
+                                h_int,
+                                float(h_int) / fps,
+                                variant_name,
+                                split,
+                                _opt_float(step_m.get(f"latent_mse/{split}")),
+                                _opt_float(step_m.get(f"latent_cos/{split}")),
+                                _opt_float(step_m.get(f"cos_centred/{split}")),
+                                _opt_float(step_m.get(f"cos/{split}")),
+                                _opt_float(step_m.get(f"dec_l2/{split}")),
+                            ]
+                        )
+            if rows:
+                payload["horizon/table"] = self._wandb.Table(columns=HORIZON_TABLE_COLUMNS, data=rows)
+
+        if horizon_png is not None and Path(horizon_png).exists():
+            payload["plots/horizon_profile"] = self._wandb.Image(str(horizon_png))
+        if overview_png is not None and Path(overview_png).exists():
+            payload["plots/training_overview"] = self._wandb.Image(str(overview_png))
+        if video_paths:
+            videos = [
+                self._wandb.Video(str(p), caption=Path(p).stem, format="mp4")
+                for p in video_paths
+                if Path(p).is_file()
+            ]
+            if videos:
+                payload["eval/videos"] = videos
+
+        if payload:
+            self.run.log(payload)
+        if summary_metrics:
+            self.summary(summary_metrics)
 
     def finish(self) -> None:
         if self.run is not None:
