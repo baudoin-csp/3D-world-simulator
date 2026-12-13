@@ -716,7 +716,7 @@ def _resolve_root(cli_value: str | None, *env_keys: str, label: str) -> Path:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default=None, help="YAML run config (falls back to <run-dir>/config.yaml)")
-    p.add_argument("--set", action="append", default=[], help="Config override in key=value form")
+    p.add_argument("--set", action="append", nargs="+", default=None, metavar="KEY=VAL", help="Config override in key=value form")
     p.add_argument("--run-dir", default=None, help="Run directory containing checkpoints/ and config.yaml")
     p.add_argument("--checkpoint", default=None, help="Checkpoint path (default: <run-dir>/checkpoints/best.pth)")
     p.add_argument("--data-root", default=None, help="Dataset root (falls back to $DATA / $DATA_ROOT)")
@@ -745,7 +745,8 @@ def main(argv: list[str] | None = None) -> None:
     if cfg_path is None:
         raise SystemExit("Pass --config or --run-dir containing config.yaml")
 
-    cfg = config_utils.load_config(cfg_path, args.set)
+    overrides = [x for g in (args.set or []) for x in (g if isinstance(g, list) else [g])]
+    cfg = config_utils.load_config(cfg_path, overrides)
     data_root = _resolve_root(args.data_root, "DATA_ROOT", "DATA", label="--data-root")
     features_root = _resolve_root(args.features_root, "FEATURES_ROOT", "FEAT", label="--features-root")
 

@@ -23,7 +23,22 @@ QUERY_CHOICES = (
     "hf_repo_type",
     "wandb_group",
     "base_ae_relpath",
+    "base_dyn_relpath",
 )
+
+STAGE_2_DEFAULTS: dict[str, Any] = {
+    "future_geo": "pred",
+    "init_mode": "init_expand",
+    "object_alpha": 20.0,
+    "ar_schedule_name": "ar10",
+    "max_hist_noise": 0.4,
+    "rollout_renorm": "off",
+    "discount": 0.95,
+    "lr_schedule": "const",
+    "n_epochs": 150,
+    "base_dyn": "dyn_100pct",
+    "base_dyn_checkpoint": "latest.pth",
+}
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -104,8 +119,10 @@ def apply_overrides(cfg: dict[str, Any], overrides: Iterable[str] | None) -> dic
 
 
 def load_stage_defaults(stage: str = "ae") -> dict[str, Any]:
-    """Load the base defaults YAML for ``stage``."""
+    """Load the base defaults YAML for ``stage`` (falling back to Stage-2 defaults if YAML is absent)."""
     defaults_path = EXPERIMENTS_ROOT / "configs" / "defaults" / f"{stage}.yaml"
+    if not defaults_path.exists() and stage == "dyn":
+        return copy.deepcopy(STAGE_2_DEFAULTS)
     return load_yaml_with_extends(defaults_path)
 
 
@@ -115,11 +132,7 @@ def load_config(config_path: str | Path, overrides: Iterable[str] | None = None)
     return apply_overrides(cfg, overrides)
 
 
-def ablation_tokens(cfg: dict[str, Any], defaults: dict[str, Any] | None = None) -> list[str]:
-    """Return ordered ablation tokens for any Stage-1 axis differing from defaults."""
-    if defaults is None:
-        defaults = load_stage_defaults(str(cfg.get("stage", "ae")))
-
+def _ablation_tokens_ae(cfg: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
     tokens: list[str] = []
 
     fixed_empty = cfg.get("fixed_empty", defaults.get("fixed_empty", True))
@@ -162,6 +175,81 @@ def ablation_tokens(cfg: dict[str, Any], defaults: dict[str, Any] | None = None)
         tokens.append(f"baseckpt_{Path(str(base_ckpt_val)).stem}")
 
     return tokens
+
+
+def _ablation_tokens_dyn(cfg: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
+    tokens: list[str] = []
+
+    parent_ae_tag = cfg.get("parent_ae_tag")
+    if parent_ae_tag:
+        tokens.append(str(parent_ae_tag))
+
+    future_geo = cfg.get("future_geo")
+    future_geo_def = defaults.get("future_geo", "pred")
+    if future_geo is not None and str(future_geo) != str(future_geo_def):
+        tokens.append(f"geo_{future_geo}")
+
+    init_mode = cfg.get("init_mode")
+    init_mode_def = defaults.get("init_mode", "init_expand")
+    if init_mode is not None and str(init_mode) != str(init_mode_def):
+        tokens.append(str(init_mode))
+
+    alpha_val = cfg.get("object_alpha")
+    alpha_def = defaults.get("object_alpha", 20.0)
+    if alpha_val is not None and float(alpha_val) != float(alpha_def):
+        tokens.append(f"alpha{float(alpha_val):g}")
+
+    ar_name = cfg.get("ar_schedule_name")
+    ar_name_def = defaults.get("ar_schedule_name", "ar10")
+    if ar_name is not None and str(ar_name) != str(ar_name_def):
+        tokens.append(str(ar_name))
+
+    hist_noise = cfg.get("max_hist_noise")
+    hist_noise_def = defaults.get("max_hist_noise", 0.4)
+    if hist_noise is not None and float(hist_noise) != float(hist_noise_def):
+        tokens.append(f"histnoise{float(hist_noise):.2f}")
+
+    renorm = cfg.get("rollout_renorm")
+    renorm_def = defaults.get("rollout_renorm", "off")
+    if renorm is not None and str(renorm) != str(renorm_def):
+        tokens.append(f"renorm_{renorm}")
+
+    gamma = cfg.get("discount")
+    gamma_def = defaults.get("discount", 0.95)
+    if gamma is not None and float(gamma) != float(gamma_def):
+        tokens.append(f"gamma{float(gamma):g}")
+
+    lr_sched = cfg.get("lr_schedule")
+    lr_sched_def = defaults.get("lr_schedule", "const")
+    if lr_sched is not None and str(lr_sched) != str(lr_sched_def):
+        tokens.append(f"lr_{lr_sched}")
+
+    epochs_val = cfg.get("n_epochs")
+    epochs_def = defaults.get("n_epochs", 150)
+    if epochs_val is not None and int(epochs_val) != int(epochs_def):
+        tokens.append(f"ep{int(epochs_val)}")
+
+    base_dyn_val = cfg.get("base_dyn")
+    base_dyn_def = defaults.get("base_dyn", "dyn_100pct")
+    if base_dyn_val is not None and str(base_dyn_val) != str(base_dyn_def):
+        tokens.append(f"basedyn_{base_dyn_val}")
+
+    base_dyn_ckpt = cfg.get("base_dyn_checkpoint")
+    base_dyn_ckpt_def = defaults.get("base_dyn_checkpoint", "latest.pth")
+    if base_dyn_ckpt is not None and str(base_dyn_ckpt) != str(base_dyn_ckpt_def):
+        tokens.append(f"basedynckpt_{Path(str(base_dyn_ckpt)).stem}")
+
+    return tokens
+
+
+def ablation_tokens(cfg: dict[str, Any], defaults: dict[str, Any] | None = None) -> list[str]:
+    """Return ordered ablation tokens for any stage axis differing from defaults."""
+    stage = str(cfg.get("stage", "ae"))
+    if defaults is None:
+        defaults = load_stage_defaults(stage)
+    if stage == "dyn":
+        return _ablation_tokens_dyn(cfg, defaults)
+    return _ablation_tokens_ae(cfg, defaults)
 
 
 def build_run_name(cfg: dict[str, Any], defaults: dict[str, Any] | None = None) -> str:
@@ -246,6 +334,32 @@ def resolve_base_ckpt_path(cfg: dict[str, Any], base_ckpt_root: str | Path) -> P
     return direct
 
 
+def _resolve_base_dyn_relpath(cfg: dict[str, Any]) -> str:
+    base_dyn = str(cfg.get("base_dyn", "dyn_100pct"))
+    ckpt = str(cfg.get("base_dyn_checkpoint", "latest.pth"))
+    rel = cfg.get("base_dyn_relpath")
+    if rel:
+        rel_str = str(rel)
+        if "{base_dyn}" in rel_str or "{base_dyn_checkpoint}" in rel_str:
+            return rel_str.format(base_dyn=base_dyn, base_dyn_checkpoint=ckpt)
+        if rel_str != "dyn_100pct/run/checkpoints/latest.pth" or (base_dyn == "dyn_100pct" and ckpt == "latest.pth"):
+            return rel_str
+    return f"{base_dyn}/run/checkpoints/{ckpt}"
+
+
+def resolve_base_dyn_ckpt_path(cfg: dict[str, Any], base_ckpt_root: str | Path) -> Path:
+    """Resolve the frozen base dynamics checkpoint path under ``base_ckpt_root``."""
+    root = Path(base_ckpt_root)
+    rel = Path(_resolve_base_dyn_relpath(cfg))
+    direct = root / rel
+    if direct.exists():
+        return direct
+    under_base = root / "base" / rel
+    if under_base.exists():
+        return under_base
+    return direct
+
+
 def git_info(repo_root: str | Path = REPO_ROOT) -> dict[str, Any]:
     """Return current git SHA, branch, and dirty flag for provenance tracking."""
     root = Path(repo_root)
@@ -308,6 +422,8 @@ def _query_value(cfg: dict[str, Any], query: str) -> str:
         return str(build_wandb_metadata(cfg)["group"])
     if query == "base_ae_relpath":
         return _resolve_base_ae_relpath(cfg)
+    if query == "base_dyn_relpath":
+        return _resolve_base_dyn_relpath(cfg)
     raise ValueError(f"Unsupported query: {query}")
 
 

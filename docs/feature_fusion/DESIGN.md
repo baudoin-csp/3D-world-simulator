@@ -3,7 +3,7 @@
 **Goal of this experiment (no-fusion baseline).** Test whether we can carry offline per-point features $f_i \in \mathbb{R}^D$ (from VINO or Utonia) in the 3D latent grid and predict them forward in time:
 
 1. **Compression (Stage 1 — autoencoder):** compress the $D$-dimensional per-voxel features into $k$ latent channels (default $k = 8$) and decode them back accurately for single frames.
-2. **Forecasting (Stage 2 — dynamics):** given an 8-frame history, robot actions, and the next frame's geometry and colour predicted by the frozen dynamics model (`dyn_100pct`), roll out the $k$ feature channels autoregressively (e.g. 10 steps / 0.67 s) and beat simply copying the last observed frame—especially on moving voxels (cup, gripper), rather than only preserving static background.
+2. **Forecasting (Stage 2 — dynamics):** given an 8-frame history, robot actions, and the next frame's geometry and colour predicted by the frozen dynamics model (`dyn_100pct`), roll out the $k$ feature channels autoregressively (10 feedback steps producing $H = 11$ frames / 0.73 s at 15 Hz; 10 steps = 0.67 s) and beat simply copying the last observed frame—especially on moving voxels (cup, gripper), rather than only preserving static background.
 
 To isolate these two questions cleanly, we add a feature branch and feature decoder to the trained autoencoder (panel a) and a separate dynamics model for the new channels (panel b), while keeping the existing geometry/colour autoencoder and dynamics model completely frozen. Nothing flows from the feature channels back into geometry or colour, so the existing geometry and RGB simulator stays untouched by construction.
 
@@ -85,9 +85,11 @@ cloud, no sparse convolution and no rendering.
   start from scratch.
   - **Input.** The past latents (all $8 + k$ channels), the actions, and the next frame's geometry and colour as predicted
     by the frozen model. During training, each history frame is perturbed with Gaussian noise of random standard deviation
-    in $[0, 0.4]$ (passed as noise conditioning; at inference and validation, history is kept clean with conditioning set
-    to $0.1$). The next frame's feature channels are unknown, so they are filled with standard Gaussian noise
-    $\mathcal{N}(0, 1)$.
+    in $[0, 0.4]$ for the feature model (while the frozen geometry/colour model reads clean history with conditioning
+    $0.1$); at inference and validation, history is kept clean with conditioning set to $0.1$. Because `CoarseDynamics3D`
+    takes a single scalar noise level per frame, the future slot passes conditioning $1.0$ even though its geometry and
+    colour channels are clean predictions from `dyn_100pct` and only the $k$ unknown feature channels hold standard
+    Gaussian noise $\mathcal{N}(0, 1)$.
   - **Loss.** Mean squared error on the feature channels only, with a higher weight on cells that contain objects.
     At rollout step $s$, let $\hat{z}^s$ be the predicted latent, $z^s$ the true one, and $o_x \in \{0, 1\}$ mark the
     latent cells $x$ that contain an object. Channels $8+1, \dots, 8+k$ are the feature channels:

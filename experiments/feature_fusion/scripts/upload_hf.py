@@ -1,4 +1,4 @@
-"""Structured Hugging Face Hub uploader for feature stats and Stage-1 AE runs."""
+"""Structured Hugging Face Hub uploader for feature stats, Stage-1 AE, and Stage-2 Dynamics runs."""
 from __future__ import annotations
 
 import argparse
@@ -27,6 +27,25 @@ AE_REQUIRED_FILES = (
     "plots/training_overview.png",
     "plots/pca_vs_ae.png",
 )
+DYN_REQUIRED_FILES = (
+    "config.yaml",
+    "metrics.jsonl",
+    "horizon_val.json",
+    "checkpoints/best.pth",
+    "checkpoints/latest.pth",
+)
+
+
+def _flatten_overrides(raw_sets: Any) -> list[str]:
+    if not raw_sets:
+        return []
+    out: list[str] = []
+    for item in raw_sets:
+        if isinstance(item, list):
+            out.extend(item)
+        else:
+            out.append(str(item))
+    return out
 
 
 def _extract_axis_names(cfg: dict[str, Any]) -> tuple[str, str, str, str, int]:
@@ -67,7 +86,7 @@ def _resolve_paths_from_cfg(
             raise ValueError("Provide --stats-dir or --exp-root (or EXP_ROOT) for mode='stats'")
         return local_dir, str(remote_prefix).strip("/")
 
-    if mode == "ae":
+    if mode in ("ae", "dyn"):
         if config_utils is not None and hasattr(config_utils, "build_run_name"):
             run_name = config_utils.build_run_name(cfg)
         else:
@@ -88,10 +107,10 @@ def _resolve_paths_from_cfg(
         elif root is not None:
             local_dir = Path(root) / remote_prefix
         else:
-            raise ValueError("Provide --run-dir or --exp-root (or EXP_ROOT) for mode='ae'")
+            raise ValueError(f"Provide --run-dir or --exp-root (or EXP_ROOT) for mode={mode!r}")
         return local_dir, str(remote_prefix).strip("/")
 
-    raise ValueError(f"Unsupported upload mode: {mode!r} (expected 'stats' or 'ae')")
+    raise ValueError(f"Unsupported upload mode: {mode!r} (expected 'stats', 'ae', or 'dyn')")
 
 
 def collect_upload_plan(
@@ -115,8 +134,24 @@ def collect_upload_plan(
                     rel = f"plots/{p.name}"
                     if rel not in rel_paths:
                         rel_paths.append(rel)
+    elif mode == "dyn":
+        rel_paths = list(DYN_REQUIRED_FILES)
+        plots_dir = local_root / "plots"
+        if plots_dir.is_dir():
+            for p in sorted(plots_dir.glob("*.png")):
+                if p.is_file() and not p.name.endswith(".tmp"):
+                    rel = f"plots/{p.name}"
+                    if rel not in rel_paths:
+                        rel_paths.append(rel)
+        videos_dir = local_root / "eval" / "videos"
+        if videos_dir.is_dir():
+            for p in sorted(videos_dir.glob("*.mp4")):
+                if p.is_file() and not p.name.endswith(".tmp"):
+                    rel = f"eval/videos/{p.name}"
+                    if rel not in rel_paths:
+                        rel_paths.append(rel)
     else:
-        raise ValueError(f"Unsupported upload mode: {mode!r} (expected 'stats' or 'ae')")
+        raise ValueError(f"Unsupported upload mode: {mode!r} (expected 'stats', 'ae', or 'dyn')")
 
     prefix = str(remote_prefix).strip("/")
     plan: list[tuple[Path, str]] = []
@@ -169,21 +204,22 @@ def upload_plan(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Upload feature stats or AE run artifacts to Hugging Face Hub")
-    parser.add_argument("--mode", required=True, choices=("stats", "ae"))
+    parser = argparse.ArgumentParser(description="Upload feature stats, AE, or Dyn run artifacts to Hugging Face Hub")
+    parser.add_argument("--mode", required=True, choices=("stats", "ae", "dyn"))
     parser.add_argument("--config", default=None, help="Path to run YAML config")
-    parser.add_argument("--set", action="append", default=[], help="Config override key=value")
+    parser.add_argument("--set", action="append", nargs="+", default=None, metavar="KEY=VAL", help="Config override key=value")
     parser.add_argument("--exp-root", default=None, help="Experiment scratch root (defaults to $EXP_ROOT)")
-    parser.add_argument("--run-dir", default=None, help="Explicit AE run directory (overrides config path)")
+    parser.add_argument("--run-dir", default=None, help="Explicit run directory (overrides config path)")
     parser.add_argument("--stats-dir", default=None, help="Explicit stats directory (overrides config path)")
     parser.add_argument("--dry-run", action="store_true", help="Print planned uploads without calling HfApi")
     parser.add_argument("--commit-message", default=None, help="Custom Hugging Face commit message")
     args = parser.parse_args()
 
+    overrides = config_utils._flatten_overrides(args.set) if (config_utils is not None and hasattr(config_utils, "_flatten_overrides")) else _flatten_overrides(args.set)
     if args.config is not None:
         if config_utils is None:
             raise ImportError("config_utils is required when --config is passed")
-        cfg = config_utils.load_config(args.config, overrides=args.set)
+        cfg = config_utils.load_config(args.config, overrides=overrides)
     else:
         cfg = {"hf": {"repo_id": DEFAULT_REPO_ID, "repo_type": DEFAULT_REPO_TYPE}}
 

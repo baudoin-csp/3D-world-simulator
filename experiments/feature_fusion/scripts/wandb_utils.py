@@ -1,4 +1,4 @@
-"""Weights & Biases tracking and Workspace View helper for Stage-1 Feature AE."""
+"""Weights & Biases tracking and Workspace View helper for Stage-1 Feature AE & Stage-2 Dynamics."""
 from __future__ import annotations
 
 import argparse
@@ -219,6 +219,12 @@ class WandbTracker:
         wandb.define_metric("pca_log2_k")
         wandb.define_metric("train/*", step_metric="epoch")
         wandb.define_metric("val/*", step_metric="epoch")
+        wandb.define_metric("train_eval/*", step_metric="epoch")
+        wandb.define_metric("latent_mse/*", step_metric="epoch")
+        wandb.define_metric("horizon/*", step_metric="epoch")
+        wandb.define_metric("latent_health/*", step_metric="epoch")
+        wandb.define_metric("decoded/*", step_metric="epoch")
+        wandb.define_metric("opt/*", step_metric="epoch")
         wandb.define_metric("step/*", step_metric="global_step")
         wandb.define_metric("pca_vs_ae/*", step_metric="pca_log2_k")
 
@@ -370,10 +376,84 @@ class WandbTracker:
             self.run.finish()
 
 
+def _build_runset_settings(ws: Any, stage: str, group: str | None = None) -> Any | None:
+    """Build defensive RunsetSettings filtering runs by group or stage."""
+    if not hasattr(ws, "RunsetSettings"):
+        return None
+    try:
+        if group:
+            expr = f"Group == '{group}'"
+        else:
+            expr = f"Config('stage') == '{stage}'"
+        return ws.RunsetSettings(filters=expr)
+    except Exception:
+        try:
+            if group and hasattr(ws, "Filters") and hasattr(ws, "Metric"):
+                return ws.RunsetSettings(filters=ws.Metric("Group") == group)
+            if hasattr(ws, "Config"):
+                return ws.RunsetSettings(filters=ws.Config("stage") == stage)
+        except Exception:
+            return None
+    return None
+
+
+def _system_panels(wr: Any) -> list[Any]:
+    """Explicit built-in W&B hardware metric panels (kept collapsed in System logs)."""
+    return [
+        wr.LinePlot(title="GPU Utilization (%)", x="Step", y=["system.gpu.0.gpu"]),
+        wr.LinePlot(title="GPU Memory Allocated (%)", x="Step", y=["system.gpu.0.memoryAllocated"]),
+        wr.LinePlot(title="CPU Utilization (%)", x="Step", y=["system.cpu"]),
+        wr.LinePlot(title="System Memory (%)", x="Step", y=["system.memory"]),
+    ]
+
+
+def _media_panel(wr: Any, title: str, media_keys: list[str]) -> Any | None:
+    """Create a MediaBrowser panel defensively across wandb_workspaces versions."""
+    if not hasattr(wr, "MediaBrowser"):
+        return None
+    for kwargs in (
+        {"title": title, "media_keys": media_keys},
+        {"media_keys": media_keys},
+        {},
+    ):
+        try:
+            return wr.MediaBrowser(**kwargs)
+        except Exception:
+            continue
+    return None
+
+
+def _save_workspace(
+    ws: Any,
+    entity: str,
+    project: str,
+    workspace_name: str,
+    sections: list[Any],
+    runset_settings: Any | None = None,
+) -> Any:
+    kwargs: dict[str, Any] = {
+        "entity": entity,
+        "project": project,
+        "name": workspace_name,
+        "sections": sections,
+    }
+    if runset_settings is not None:
+        kwargs["runset_settings"] = runset_settings
+    try:
+        workspace = ws.Workspace(**kwargs)
+    except TypeError:
+        kwargs.pop("runset_settings", None)
+        workspace = ws.Workspace(**kwargs)
+    workspace.save()
+    return workspace
+
+
 def setup_workspace_view(
     entity: str,
     project: str,
     workspace_name: str = "AE Feature Fusion",
+    stage: str = "ae",
+    group: str | None = None,
 ) -> Any:
     """Create or update the W&B Workspace View with the exact 4-section layout."""
     try:
@@ -397,6 +477,9 @@ def setup_workspace_view(
             wr.LinePlot(title="cos", x="epoch", y=["train/cos", "val/cos", "val/cos_mean_baseline"]),
             wr.LinePlot(title="lr", x="global_step", y=["step/lr"]),
         ]
+        overview_media = _media_panel(wr, "Training Overview Plot", ["plots/training_overview"])
+        if overview_media is not None:
+            combined_panels.append(overview_media)
 
         individual_panels = [
             wr.LinePlot(title="train/loss", x="epoch", y=["train/loss"]),
@@ -481,22 +564,199 @@ def setup_workspace_view(
                 y=["pca_vs_ae/pca/explained_variance"],
             ),
         ]
+        pca_media = _media_panel(wr, "PCA vs AE Figure", ["plots/pca_vs_ae"])
+        if pca_media is not None:
+            pca_panels.append(pca_media)
 
         sections = [
             ws.Section(name="Combined plots", panels=combined_panels, is_open=True),
             ws.Section(name="Individual plots", panels=individual_panels, is_open=True),
             ws.Section(name="PCA comparison (pca_vs_ae)", panels=pca_panels, is_open=True),
-            ws.Section(name="System logs", panels=[], is_open=False),
+            ws.Section(name="System logs", panels=_system_panels(wr), is_open=False),
         ]
 
-        workspace = ws.Workspace(
+        runset_settings = _build_runset_settings(ws, stage=stage, group=group)
+        return _save_workspace(
+            ws,
             entity=entity,
             project=project,
-            name=workspace_name,
+            workspace_name=workspace_name,
             sections=sections,
+            runset_settings=runset_settings,
         )
-        workspace.save()
-        return workspace
+    except Exception as exc:
+        warnings.warn(f"Failed to set up W&B workspace view '{workspace_name}': {exc}", RuntimeWarning)
+        return None
+
+
+def setup_dyn_workspace_view(
+    entity: str,
+    project: str,
+    workspace_name: str = "Dynamics Feature Fusion",
+    group: str | None = None,
+) -> Any:
+    """Create or update the Stage-2 Dynamics W&B Workspace View with focused 4-section layout."""
+    try:
+        import wandb_workspaces.reports.v2 as wr
+        import wandb_workspaces.workspaces as ws
+
+        overview_panels = [
+            wr.LinePlot(title="train_loss", x="epoch", y=["train/loss"]),
+            wr.LinePlot(
+                title="overfitting_weighted_mse",
+                x="epoch",
+                y=["train_eval/feat_weighted", "latent_mse/feat_weighted"],
+            ),
+            wr.LinePlot(
+                title="latent_mse_vs_persist",
+                x="epoch",
+                y=[
+                    "latent_mse/moving",
+                    "latent_mse/persist_moving",
+                    "latent_mse/object",
+                    "latent_mse/persist_object",
+                ],
+            ),
+            wr.LinePlot(
+                title="horizon_decay_moving",
+                x="epoch",
+                y=["horizon/h1_moving", "horizon/h6_moving", "horizon/h11_moving"],
+            ),
+            wr.LinePlot(
+                title="horizon_decay_object",
+                x="epoch",
+                y=["horizon/h1_object", "horizon/h6_object", "horizon/h11_object"],
+            ),
+            wr.LinePlot(
+                title="decoded_cos_centred_vs_baselines",
+                x="epoch",
+                y=[
+                    "decoded/cos_centred_moving",
+                    "train_eval/cos_centred_moving",
+                    "decoded/persist_cos_centred_moving",
+                    "decoded/ae_recon_cos_centred_moving",
+                ],
+            ),
+            wr.LinePlot(
+                title="latent_direction",
+                x="epoch",
+                y=[
+                    "latent_health/cos_all",
+                    "latent_health/cos_moving",
+                    "latent_health/cos_static",
+                    "latent_health/cos_object",
+                ],
+            ),
+            wr.LinePlot(
+                title="latent_norm_mean",
+                x="epoch",
+                y=[
+                    "latent_health/norm_h1_moving",
+                    "latent_health/norm_h11_moving",
+                    "latent_health/norm_h11_occupied",
+                    "latent_health/norm_h11_empty",
+                ],
+            ),
+        ]
+
+        horizon_panels: list[Any] = []
+        for title, keys in (
+            ("Horizon Profile Figure", ["plots/horizon_profile"]),
+            ("Training Overview Figure", ["plots/training_overview"]),
+            ("Qualitative PCA RGB Rollout Videos", ["eval/videos"]),
+        ):
+            panel = _media_panel(wr, title, keys)
+            if panel is not None:
+                horizon_panels.append(panel)
+
+        diagnostic_panels = [
+            wr.LinePlot(
+                title="latent_mse_regions",
+                x="epoch",
+                y=[
+                    "latent_mse/feat_weighted",
+                    "latent_mse/feat",
+                    "latent_mse/all",
+                    "latent_mse/moving",
+                    "latent_mse/static",
+                    "latent_mse/object",
+                    "latent_mse/newly_occupied",
+                    "latent_mse/vacated",
+                    "latent_mse/empty_static",
+                ],
+            ),
+            wr.LinePlot(
+                title="overfitting_motion",
+                x="epoch",
+                y=[
+                    "train_eval/feat_moving",
+                    "latent_mse/moving",
+                    "train_eval/feat_object",
+                    "latent_mse/object",
+                ],
+            ),
+            wr.LinePlot(
+                title="decoded_cos_centred_regions",
+                x="epoch",
+                y=[
+                    "decoded/cos_centred",
+                    "decoded/cos_centred_moving",
+                    "decoded/cos_centred_static",
+                    "decoded/cos_centred_object",
+                    "decoded/cos_centred_newly_occupied",
+                    "decoded/cos_centred_h11_moving",
+                ],
+            ),
+            wr.LinePlot(
+                title="decoded_raw_vs_renorm",
+                x="epoch",
+                y=[
+                    "decoded/cos_centred_moving",
+                    "decoded/cos_centred_renorm_moving",
+                    "decoded/cos_centred_object",
+                    "decoded/cos_centred_renorm_object",
+                ],
+            ),
+            wr.LinePlot(
+                title="decoded_cos_raw",
+                x="epoch",
+                y=[
+                    "decoded/cos_moving",
+                    "decoded/persist_cos_moving",
+                    "decoded/ae_recon_cos_moving",
+                    "decoded/cos_mean_baseline",
+                ],
+            ),
+            wr.LinePlot(
+                title="decoded_l2",
+                x="epoch",
+                y=[
+                    "decoded/dec_l2_all",
+                    "decoded/dec_l2_moving",
+                    "decoded/dec_l2_object",
+                ],
+            ),
+            wr.LinePlot(title="backbone_drift", x="epoch", y=["opt/backbone_drift"]),
+            wr.LinePlot(title="curriculum", x="epoch", y=["opt/max_ar"]),
+            wr.LinePlot(title="lr", x="global_step", y=["step/lr"]),
+        ]
+
+        sections = [
+            ws.Section(name="Overview", panels=overview_panels, is_open=True),
+            ws.Section(name="Horizon Profile & Qualitative PCA Rollout Videos", panels=horizon_panels, is_open=True),
+            ws.Section(name="Detailed Diagnostics", panels=diagnostic_panels, is_open=False),
+            ws.Section(name="System logs", panels=_system_panels(wr), is_open=False),
+        ]
+
+        runset_settings = _build_runset_settings(ws, stage="dyn", group=group)
+        return _save_workspace(
+            ws,
+            entity=entity,
+            project=project,
+            workspace_name=workspace_name,
+            sections=sections,
+            runset_settings=runset_settings,
+        )
     except Exception as exc:
         warnings.warn(f"Failed to set up W&B workspace view '{workspace_name}': {exc}", RuntimeWarning)
         return None
@@ -505,17 +765,24 @@ def setup_workspace_view(
 def main() -> None:
     parser = argparse.ArgumentParser(description="W&B workspace view setup utility")
     parser.add_argument("--setup-workspace", action="store_true", help="Create/update the W&B workspace view")
+    parser.add_argument("--stage", choices=("ae", "dyn"), default="ae", help="Workspace layout stage")
     parser.add_argument("--entity", default=os.environ.get("WANDB_ENTITY", "bcoispeau-ethz"))
     parser.add_argument("--project", default=os.environ.get("WANDB_PROJECT", "feature-3dws"))
-    parser.add_argument("--workspace-name", default="AE Feature Fusion")
+    parser.add_argument("--workspace-name", default=None)
+    parser.add_argument("--group", default=None, help="Optional W&B group filter")
     args = parser.parse_args()
 
     if args.setup_workspace:
-        ws_obj = setup_workspace_view(args.entity, args.project, workspace_name=args.workspace_name)
+        if args.stage == "dyn":
+            ws_name = args.workspace_name or "Dynamics Feature Fusion"
+            ws_obj = setup_dyn_workspace_view(args.entity, args.project, workspace_name=ws_name, group=args.group)
+        else:
+            ws_name = args.workspace_name or "AE Feature Fusion"
+            ws_obj = setup_workspace_view(args.entity, args.project, workspace_name=ws_name, stage="ae", group=args.group)
         if ws_obj is None:
             print("[wandb_utils] workspace setup skipped or failed (see warning)", flush=True)
         else:
-            print(f"[wandb_utils] workspace '{args.workspace_name}' saved for {args.entity}/{args.project}", flush=True)
+            print(f"[wandb_utils] workspace '{ws_name}' saved for {args.entity}/{args.project}", flush=True)
     else:
         parser.print_help()
 

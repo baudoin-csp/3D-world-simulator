@@ -510,7 +510,7 @@ def run_feature_stats(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", required=True, help="YAML run or axis config (supports extends:)")
-    p.add_argument("--set", action="append", default=[], help="Config override in key=value form")
+    p.add_argument("--set", action="append", nargs="+", default=None, metavar="KEY=VAL", help="Config override in key=value form")
     p.add_argument("--data-root", default=None, help="Dataset root (falls back to $DATA / $DATA_ROOT)")
     p.add_argument("--features-root", default=None, help="Features root (falls back to $FEAT / $FEATURES_ROOT)")
     p.add_argument("--exp-root", default=None, help="Experiment output root (falls back to $EXP_ROOT / $SCRATCH)")
@@ -527,7 +527,8 @@ def main(argv: list[str] | None = None) -> None:
     import config_utils
 
     args = parse_args(argv)
-    cfg = config_utils.load_config(args.config, args.set)
+    overrides = [x for g in (args.set or []) for x in (g if isinstance(g, list) else [g])]
+    cfg = config_utils.load_config(args.config, overrides)
     data_root = _resolve_root(args.data_root, "DATA_ROOT", "DATA", label="--data-root")
     features_root = _resolve_root(args.features_root, "FEATURES_ROOT", "FEAT", label="--features-root")
     if args.out:

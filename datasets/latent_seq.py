@@ -27,11 +27,13 @@ def read_dense_z(f, frames=None, dtype=np.float32):
 
 class LatentSeqDataset(Dataset):
 
-    def __init__(self, latent_dir, seq_len, *, action_mean=None, action_std=None):
+    def __init__(self, latent_dir, seq_len, *, action_mean=None, action_std=None, return_meta=False):
         self.files = sorted(
             (str(p) for p in Path(latent_dir).glob("episode_*_latents.h5")), key=lambda p: int(Path(p).stem.split("_")[1])
         )
+        self.ep_ids = [int(Path(fp).stem.split("_")[1]) for fp in self.files]
         self.seq_len = seq_len
+        self.return_meta = bool(return_meta)
         self.handles = {}
         self.index = []
         for ei, fp in enumerate(self.files):
@@ -71,4 +73,7 @@ class LatentSeqDataset(Dataset):
         for k in ("obj_occ", "tac_occ"):
             if k in f:
                 out[k] = torch.from_numpy(f[k][s : s + self.seq_len].astype(np.float32))
+        if self.return_meta:
+            out["ep_id"] = self.ep_ids[ei]
+            out["start_frame"] = int(s)
         return out

@@ -750,7 +750,7 @@ def _decode_scalar_str(val: Any) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train Stage-1 Feature AE from YAML config")
     parser.add_argument("--config", required=True, help="Path to experiment YAML config")
-    parser.add_argument("--set", action="append", default=[], help="Config override key=value")
+    parser.add_argument("--set", action="append", nargs="+", default=None, metavar="KEY=VAL", help="Config override key=value")
     parser.add_argument("--data-root", default=None, help="Dataset root (defaults to $DATA)")
     parser.add_argument("--features-root", default=None, help="Precomputed features root (defaults to $FEAT)")
     parser.add_argument("--base-ckpt-root", default=None, help="Base checkpoints root (defaults to $BASE_CKPT)")
@@ -778,7 +778,8 @@ def main() -> None:
     from models.build import make_vae
     from tasks import TASKS
 
-    cfg = config_utils.load_config(args.config, overrides=args.set)
+    overrides = [x for g in (args.set or []) for x in (g if isinstance(g, list) else [g])]
+    cfg = config_utils.load_config(args.config, overrides=overrides)
 
     seed = int(cfg.get("seed", 42))
     random.seed(seed)
@@ -972,7 +973,7 @@ def main() -> None:
         if tracker.enabled and bool(cfg.get("wandb", {}).get("setup_workspace", False)):
             meta = wandb_utils._resolve_wandb_metadata(cfg)
             ws_name = cfg.get("wandb", {}).get("workspace_name", "AE Feature Fusion")
-            wandb_utils.setup_workspace_view(meta["entity"], meta["project"], workspace_name=ws_name)
+            wandb_utils.setup_workspace_view(meta["entity"], meta["project"], workspace_name=ws_name, stage=str(cfg.get("stage", "ae")), group=meta.get("group"))
 
         ginfo = config_utils.git_info(REPO_ROOT) if hasattr(config_utils, "git_info") else {"sha": _git_sha()}
         if hasattr(config_utils, "save_resolved_config"):
