@@ -49,7 +49,14 @@ EXTRA_ARGS=()
 if [[ -n "${PARENT_AE_CKPT:-}" ]]; then
     EXTRA_ARGS+=(--parent-ae-ckpt "$PARENT_AE_CKPT")
 fi
-if [[ "${RESUME:-0}" == "1" && -f "$RUN_DIR/checkpoints/latest.pth" ]]; then
+if [[ "${EVAL_ONLY:-0}" == "1" ]]; then
+    # Early stop: skip remaining epochs, run final best.pth eval/videos/plots (+ HF upload) in the same run dir.
+    if [[ ! -f "$RUN_DIR/checkpoints/latest.pth" || ! -f "$RUN_DIR/checkpoints/best.pth" ]]; then
+        echo "[ff-dyn] ERROR: EVAL_ONLY=1 needs latest.pth and best.pth in $RUN_DIR/checkpoints" >&2
+        exit 1
+    fi
+    EXTRA_ARGS+=(--resume "$RUN_DIR/checkpoints/latest.pth" --eval-only)
+elif [[ "${RESUME:-0}" == "1" && -f "$RUN_DIR/checkpoints/latest.pth" ]]; then
     EXTRA_ARGS+=(--resume "$RUN_DIR/checkpoints/latest.pth")
 fi
 

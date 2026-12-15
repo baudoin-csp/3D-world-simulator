@@ -223,6 +223,15 @@ sbatch --export=ALL,RESUME=1 experiments/feature_fusion/jobs/run_ae.sbatch
 sbatch --export=ALL,RESUME=1 experiments/feature_fusion/jobs/run_dyn.sbatch
 ```
 
+To stop a Stage-2 run early (e.g. val has stopped improving) and only produce the final `best.pth`
+artifacts (`horizon_val.json`, PCA videos, plots, HF upload) in the same run dir, use `EVAL_ONLY=1`
+with the same `CONFIG`/`OVERRIDES` as the original job. `horizon_val.json` records
+`epochs_completed` / `n_epochs_planned`.
+
+```bash
+sbatch --time=02:00:00 --export=ALL,EVAL_ONLY=1 experiments/feature_fusion/jobs/run_dyn.sbatch
+```
+
 ### 6. Launch Stage-1 / Stage-2 ablations via `OVERRIDES`
 
 ```bash

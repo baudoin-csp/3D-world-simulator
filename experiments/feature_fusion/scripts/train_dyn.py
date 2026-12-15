@@ -1387,6 +1387,7 @@ def run_training(
     tracker: Any = None,
     skip_videos: bool = False,
     skip_plots: bool = False,
+    eval_only: bool = False,
     bounds_min: Iterable[float] | None = None,
     bounds_max: Iterable[float] | None = None,
     grid_xyz: Iterable[int] | None = None,
@@ -1471,6 +1472,17 @@ def run_training(
         global_step = int(ck.get("global_step", start_epoch * iters))
         ep0_geo_sanity = ck.get("ep0_geo_sanity")
 
+    if eval_only:
+        if resume_path is None:
+            raise ValueError("eval_only requires a resume checkpoint (latest.pth) to restore best_epoch/best_val")
+        print(
+            f"[train_dyn] eval-only: skipping epochs {start_epoch}..{n_epochs - 1}; "
+            f"final eval on best.pth (best_epoch={best_epoch}, best_val_weighted={best_val_weighted:.5f})",
+            flush=True,
+        )
+    epochs_completed = start_epoch
+    loop_end = start_epoch if eval_only else n_epochs
+
     stats_mu = torch.as_tensor(np.asarray(stats_data["mu"], dtype=np.float32), dtype=torch.float32, device=dev)
 
     baselines = compute_static_baselines(
@@ -1509,7 +1521,7 @@ def run_training(
         "rollout_renorm": rollout_renorm,
     }
 
-    for epoch in range(start_epoch, n_epochs):
+    for epoch in range(start_epoch, loop_end):
         max_ar = max_ar_for_epoch(epoch, ar_values, ar_starts)
         train_loss, global_step, it_s = train_one_epoch(
             geo_exec=geo_exec,
@@ -1653,6 +1665,7 @@ def run_training(
         save_checkpoint_atomic(ck, ckpt_dir / "latest.pth")
         if is_best:
             save_checkpoint_atomic(ck, ckpt_dir / "best.pth")
+        epochs_completed = epoch + 1
 
     # Reload best.pth for final horizon profile + oracle_geo upper bound + qualitative PCA rollout videos
     best_path = ckpt_dir / "best.pth"
@@ -1716,6 +1729,9 @@ def run_training(
         oracle_res=oracle_geo_res,
         baselines=baselines,
     )
+    horizon_val["epochs_completed"] = int(epochs_completed)
+    horizon_val["n_epochs_planned"] = int(n_epochs)
+    horizon_val["eval_only"] = bool(eval_only)
     horizon_json_path = atomic_write_json(out_path / "horizon_val.json", horizon_val)
 
     video_paths: list[Path] = []
@@ -1758,6 +1774,8 @@ def run_training(
         horizon_png = plot_out.get("horizon_profile")
 
     summary_metrics = _build_final_summary(cfg, best_epoch, best_val_weighted, horizon_val, baselines)
+    summary_metrics["epochs_completed"] = int(epochs_completed)
+    summary_metrics["n_epochs_planned"] = int(n_epochs)
     if tracker is not None and hasattr(tracker, "log_dyn_final"):
         tracker.log_dyn_final(
             horizon_val=horizon_val,
@@ -1812,7 +1830,14 @@ def main() -> None:
     parser.add_argument("--no-wandb", action="store_true", help="Disable W&B logging")
     parser.add_argument("--skip-videos", action="store_true", help="Skip final qualitative PCA rollout videos")
     parser.add_argument("--skip-plots", action="store_true", help="Skip post-training matplotlib figures")
+    parser.add_argument(
+        "--eval-only",
+        action="store_true",
+        help="With --resume: skip remaining epochs and run only the final best.pth eval/videos/plots (early stop)",
+    )
     args = parser.parse_args()
+    if args.eval_only and not args.resume:
+        parser.error("--eval-only requires --resume <run_dir>/checkpoints/latest.pth")
 
     global config_utils, wandb_utils
     if config_utils is None:
@@ -2051,7 +2076,11 @@ def main() -> None:
             "wandb_url": tracker.run_url,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         }
-        config_utils.save_resolved_config(resolved_cfg, out_dir / "config.yaml", provenance=provenance)
+        if args.eval_only and (out_dir / "config.yaml").exists():
+            # Keep the training run's provenance (git sha, timestamp); eval-only reuses the same run dir.
+            print("[train_dyn] eval-only: keeping existing config.yaml", flush=True)
+        else:
+            config_utils.save_resolved_config(resolved_cfg, out_dir / "config.yaml", provenance=provenance)
 
         run_training(
             cfg=resolved_cfg,
@@ -2076,6 +2105,7 @@ def main() -> None:
             tracker=tracker,
             skip_videos=args.skip_videos,
             skip_plots=args.skip_plots,
+            eval_only=args.eval_only,
             bounds_min=lo,
             bounds_max=hi,
             grid_xyz=grid_xyz,
