@@ -65,7 +65,7 @@ $$
 \text{train/loss}(e)=\frac{1}{500}\sum_{b=1}^{500} X_{e,b}.
 $$
 
-**Curriculum learning.** All batches within an epoch use the same `max_ar`, but `max_ar` grows over training: the model first learns short rollouts, then progressively longer ones. Training runs for **150 epochs**, and `max_ar` follows the schedule `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (so the predicted horizon $H = 1 + \text{max\_ar}$ steps through **2, 3, 5, 7, 9, 11**). Since $X_b$ sums one loss per predicted frame, `train/loss` jumps whenever $H$ grows.
+**Curriculum learning.** All batches within an epoch use the same `max_ar`, but `max_ar` grows over training: the model first learns short rollouts, then progressively longer ones. Training runs for **86 epochs**, and `max_ar` follows the schedule `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (so the predicted horizon $H = 1 + \text{max\_ar}$ steps through **2, 3, 5, 7, 9, 11**). Since $X_b$ sums one loss per predicted frame, `train/loss` jumps whenever $H$ grows.
 
 In W&B, plot `opt/max_ar` and `train/loss` in **separate panels** (they have incompatible scales on a single W&B Y-axis: `1..10` vs. `~1e-3..1e-1`; use dual Y-axes only in matplotlib figures), and read the loss trend within each `max_ar` bin against `epoch` on the bottom axis. The local `metrics.jsonl` records the same curves as `max_ar` and `train` for each `epoch`.
 
@@ -85,7 +85,7 @@ In W&B, plot `opt/max_ar` and `train/loss` in **separate panels** (they have inc
   - **Per-frame token input (`lat`):** keeps the 9 frames separate and projects **1 frame at a time** into a token for temporal attention, widening from `17` to **`25`** input channels.
   - **Next-frame output (`out`):** widens from `8` to **`16`** output channels (the original 8 geo/col channels keep copied weights, get zero loss gradient—though decoupled AdamW weight decay still decays those unused weights—and are discarded; the 8 new feature channels start from random weights and learn). Every other layer has the exact same shape and is copied verbatim.
 - **Action normalisation:** Reuses `dyn_100pct`'s saved `action_mean` and `action_std` so both dynamics models see identical normalised actions.
-- **Optimiser &amp; precision:** AdamW with constant `lr = 8e-5`, `weight_decay = 1e-4`, `bfloat16` autocast during forward passes (fp32 loss), gradient norm clipped at `10.0`, 150 epochs.
+- **Optimiser &amp; precision:** AdamW with constant `lr = 8e-5`, `weight_decay = 1e-4`, `bfloat16` autocast during forward passes (fp32 loss), gradient norm clipped at `10.0`, 86 epochs.
 - **Checkpoint selection (`best.pth`):** Every epoch is validated at the final horizon (`val_max_ar = max(ar_schedule) = 10`, $H = 11$ frames) on the same fixed set of 160 validation windows, so all epochs are directly comparable and the checkpoint with the lowest object-weighted validation MSE (`latent_mse/feat_weighted`, using $w_c = 20$ on `obj_occ` and $w_c = 1$ elsewhere, pooled by total voxel weight $W_{i,h}$ per step and averaged over $H = 11$) is saved as `best.pth`.
 
 </details>
@@ -94,7 +94,7 @@ In W&B, plot `opt/max_ar` and `train/loss` in **separate panels** (they have inc
 
 An epoch is 500 weight updates, one per batch of four training windows (see *4. One epoch* above). After each epoch, the trainer holds the new weights fixed and evaluates **160 validation windows** at the **final horizon** (`val_max_ar = max(ar_schedule) = 10`, $H = 11$ predicted frames), with a fixed RNG seed (`val_seed = seed`) for deterministic future-slot noise. The 160 windows are chosen once at startup, spread evenly across all **17 validation episodes** and evenly across each episode's valid start frames (so the same 160 rollouts of 11 future frames are scored after every epoch).
 
-Because validation always uses the final horizon $H = 11$, `latent_mse/feat_weighted`, `latent_mse/feat`, `horizon/h11_moving`, and `latent_mse/persist_moving` stay directly comparable across all 150 epochs (even as the training curriculum `max_ar` grows from 1 to 10), and every epoch competes for `best.pth` (lowest `latent_mse/feat_weighted`).
+Because validation always uses the final horizon $H = 11$, `latent_mse/feat_weighted`, `latent_mse/feat`, `horizon/h11_moving`, and `latent_mse/persist_moving` stay directly comparable across all 86 epochs (even as the training curriculum `max_ar` grows from 1 to 10), and every epoch competes for `best.pth` (lowest `latent_mse/feat_weighted`).
 
 ### How to read the dynamics validation curves
 

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import math
 import os
 import uuid
@@ -82,6 +84,22 @@ DYN_WANDB_EPOCH_KEYS: tuple[str, ...] = (
     "decoded/dec_l2_object",
     "opt/backbone_drift",
     "opt/max_ar",
+    # flat baseline reference lines (constant across epochs)
+    "latent_mse/persist_feat_weighted",
+    "horizon/persist_h1_moving",
+    "horizon/persist_h6_moving",
+    "horizon/persist_h11_moving",
+    "horizon/persist_h1_object",
+    "horizon/persist_h6_object",
+    "horizon/persist_h11_object",
+    "latent_health/persist_cos_moving",
+    "latent_health/persist_cos_object",
+    "decoded/persist_cos_centred_object",
+    "decoded/ae_recon_cos_centred_object",
+    "decoded/persist_dec_l2_moving",
+    "decoded/persist_dec_l2_object",
+    "decoded/ae_recon_dec_l2_moving",
+    "decoded/ae_recon_dec_l2_object",
 )
 
 HORIZON_TABLE_COLUMNS = [
@@ -95,6 +113,54 @@ HORIZON_TABLE_COLUMNS = [
     "cos",
     "dec_l2",
 ]
+
+FINAL_RESULTS_KEY = "final/results"
+FINAL_RESULTS_COLUMNS = ["metric", "variant", "value"]
+
+
+def dyn_final_comparisons() -> list[tuple[str, str, list[tuple[str, str]]]]:
+    """End-of-training comparisons shown as bar charts: (name, title, [(variant, summary key)]).
+
+    The values come from the flat ``best/*`` / ``baseline/*`` summary scalars. Each comparison
+    is logged as ``final/<name>`` (a bar chart whose table is ``final/<name>_table``).
+    """
+    comparisons: list[tuple[str, str, list[tuple[str, str]]]] = []
+    for region in ("moving", "object"):
+        comparisons.append(
+            (
+                f"latent_mse_{region}",
+                f"Latent MSE ({region}), lower is better",
+                [
+                    ("persist", f"baseline/persist_latent_mse_{region}"),
+                    ("pred", f"best/pred/latent_mse/{region}"),
+                    ("pred_renorm", f"best/pred_renorm/latent_mse/{region}"),
+                    ("oracle_geo", f"best/oracle_geo/latent_mse/{region}"),
+                ],
+            )
+        )
+    for region in ("moving", "object"):
+        comparisons.append(
+            (
+                f"cos_centred_{region}",
+                f"Decoded centred cosine ({region}), higher is better",
+                [
+                    ("persist", f"baseline/persist_cos_centred_{region}"),
+                    ("pred", f"best/pred/cos_centred/{region}"),
+                    ("pred_renorm", f"best/pred_renorm/cos_centred/{region}"),
+                    ("oracle_geo", f"best/oracle_geo/cos_centred/{region}"),
+                    ("ae_recon", f"baseline/ae_recon_cos_centred_{region}"),
+                ],
+            )
+        )
+    for key in ("feat_weighted", "feat"):
+        comparisons.append(
+            (
+                key,
+                f"Feature loss {key}, lower is better",
+                [(variant, f"best/{variant}/{key}") for variant in ("pred", "pred_renorm", "oracle_geo")],
+            )
+        )
+    return comparisons
 
 
 def _get_or_create_run_id(out_dir: str | Path) -> str:
@@ -500,10 +566,38 @@ class WandbTracker:
             if videos:
                 payload["eval/videos"] = videos
 
+        if summary_metrics:
+            payload.update(self._final_results_payload(summary_metrics))
+
         if payload:
             self.run.log(payload)
         if summary_metrics:
-            self.summary(summary_metrics)
+            # baseline/* are constants of the dataset, not of the run: they are drawn as
+            # reference lines and kept in `final/results` / horizon_val.json instead.
+            self.summary({k: v for k, v in summary_metrics.items() if not k.startswith("baseline/")})
+
+    def _final_results_payload(self, summary_metrics: dict[str, Any]) -> dict[str, Any]:
+        """Bar charts + one long-format table for the end-of-training comparisons.
+
+        The summary scalars carry no history, so W&B cannot draw them as line plots;
+        logging them as tables gives each comparison a chart that renders in any workspace.
+        """
+        payload: dict[str, Any] = {}
+        all_rows: list[list[Any]] = []
+        for name, title, entries in dyn_final_comparisons():
+            rows = [
+                [variant, float(summary_metrics[key])]
+                for variant, key in entries
+                if _opt_float(summary_metrics.get(key)) is not None
+            ]
+            if not rows:
+                continue
+            table = self._wandb.Table(columns=["variant", "value"], data=rows)
+            payload[f"final/{name}"] = self._wandb.plot.bar(table, "variant", "value", title=title)
+            all_rows.extend([name, variant, value] for variant, value in rows)
+        if all_rows:
+            payload[FINAL_RESULTS_KEY] = self._wandb.Table(columns=FINAL_RESULTS_COLUMNS, data=all_rows)
+        return payload
 
     def finish(self) -> None:
         if self.run is not None:
@@ -557,6 +651,90 @@ def _media_panel(wr: Any, title: str, media_keys: list[str]) -> Any | None:
     return None
 
 
+_LINE_PLOT_VIEW_TYPE = "Run History Line Plot"
+
+
+def _color_multi_metric_line_plots(node: Any) -> None:
+    """Turn on "Color metrics" for every line plot that shows more than one metric.
+
+    wandb_workspaces does not expose the panel flag (`colorEachMetricDifferently`),
+    so it is written into the serialized view spec instead.
+    """
+    if isinstance(node, dict):
+        config = node.get("config")
+        if node.get("viewType") == _LINE_PLOT_VIEW_TYPE and isinstance(config, dict):
+            if len(config.get("metrics") or []) > 1:
+                config["colorEachMetricDifferently"] = True
+        for value in node.values():
+            _color_multi_metric_line_plots(value)
+    elif isinstance(node, list):
+        for value in node:
+            _color_multi_metric_line_plots(value)
+
+
+@contextlib.contextmanager
+def _inject_line_plot_colors(ws: Any):
+    """While saving, post-process the view spec JSON that wandb_workspaces uploads."""
+    import wandb_workspaces.workspaces.internal as ws_internal
+
+    spec_cls = ws_internal.WorkspaceViewspec
+    original = spec_cls.model_dump_json
+
+    def model_dump_json(self, *args, **kwargs):
+        spec = json.loads(original(self, *args, **kwargs))
+        _color_multi_metric_line_plots(spec)
+        return json.dumps(spec)
+
+    spec_cls.model_dump_json = model_dump_json
+    try:
+        yield
+    finally:
+        spec_cls.model_dump_json = original
+
+
+_ALL_VIEWS_QUERY = """
+query ProjectViews($entityName: String, $name: String, $viewType: String) {
+    project(name: $name, entityName: $entityName) {
+        allViews(viewType: $viewType) {
+            edges { node { id name displayName updatedAt } }
+        }
+    }
+}
+"""
+
+
+def _reuse_existing_view(workspace: Any, entity: str, project: str, workspace_name: str) -> None:
+    """Point `workspace` at the latest saved view with the same display name.
+
+    A fresh `ws.Workspace(...)` has no internal name, so `save()` would create a new view
+    on every training run. Reusing the existing view's name/id makes `save()` update it.
+    """
+    try:
+        import wandb
+        from wandb_workspaces.workspaces._api import execute_graphql
+
+        res = execute_graphql(
+            wandb.Api(),
+            _ALL_VIEWS_QUERY,
+            {"entityName": entity, "name": project, "viewType": "project-view"},
+        )
+        edges = ((res or {}).get("project") or {}).get("allViews", {}).get("edges", [])
+        matches = [
+            e["node"]
+            for e in edges
+            if e["node"].get("displayName") == workspace_name
+            and not str(e["node"].get("name", "")).startswith("nw-nwuser")
+        ]
+        if not matches:
+            return
+        latest = max(matches, key=lambda n: n.get("updatedAt") or "")
+        workspace._internal_name = latest["name"]
+        workspace._internal_id = latest["id"]
+        workspace._internal_updated_at = latest.get("updatedAt")
+    except Exception as exc:
+        warnings.warn(f"Could not look up existing W&B view '{workspace_name}': {exc}", RuntimeWarning)
+
+
 def _save_workspace(
     ws: Any,
     entity: str,
@@ -578,7 +756,9 @@ def _save_workspace(
     except TypeError:
         kwargs.pop("runset_settings", None)
         workspace = ws.Workspace(**kwargs)
-    workspace.save()
+    _reuse_existing_view(workspace, entity, project, workspace_name)
+    with _inject_line_plot_colors(ws):
+        workspace.save()
     return workspace
 
 
@@ -739,7 +919,7 @@ def setup_dyn_workspace_view(
             wr.LinePlot(
                 title="overfitting_weighted_mse",
                 x="epoch",
-                y=["train_eval/feat_weighted", "latent_mse/feat_weighted"],
+                y=["train_eval/feat_weighted", "latent_mse/feat_weighted", "latent_mse/persist_feat_weighted"],
             ),
             wr.LinePlot(
                 title="latent_mse_vs_persist",
@@ -754,12 +934,26 @@ def setup_dyn_workspace_view(
             wr.LinePlot(
                 title="horizon_decay_moving",
                 x="epoch",
-                y=["horizon/h1_moving", "horizon/h6_moving", "horizon/h11_moving"],
+                y=[
+                    "horizon/h1_moving",
+                    "horizon/h6_moving",
+                    "horizon/h11_moving",
+                    "horizon/persist_h1_moving",
+                    "horizon/persist_h6_moving",
+                    "horizon/persist_h11_moving",
+                ],
             ),
             wr.LinePlot(
                 title="horizon_decay_object",
                 x="epoch",
-                y=["horizon/h1_object", "horizon/h6_object", "horizon/h11_object"],
+                y=[
+                    "horizon/h1_object",
+                    "horizon/h6_object",
+                    "horizon/h11_object",
+                    "horizon/persist_h1_object",
+                    "horizon/persist_h6_object",
+                    "horizon/persist_h11_object",
+                ],
             ),
             wr.LinePlot(
                 title="decoded_cos_centred_vs_baselines",
@@ -779,6 +973,8 @@ def setup_dyn_workspace_view(
                     "latent_health/cos_moving",
                     "latent_health/cos_static",
                     "latent_health/cos_object",
+                    "latent_health/persist_cos_moving",
+                    "latent_health/persist_cos_object",
                 ],
             ),
             wr.LinePlot(
@@ -827,6 +1023,8 @@ def setup_dyn_workspace_view(
                     "latent_mse/moving",
                     "train_eval/feat_object",
                     "latent_mse/object",
+                    "latent_mse/persist_moving",
+                    "latent_mse/persist_object",
                 ],
             ),
             wr.LinePlot(
@@ -849,6 +1047,10 @@ def setup_dyn_workspace_view(
                     "decoded/cos_centred_renorm_moving",
                     "decoded/cos_centred_object",
                     "decoded/cos_centred_renorm_object",
+                    "decoded/persist_cos_centred_moving",
+                    "decoded/ae_recon_cos_centred_moving",
+                    "decoded/persist_cos_centred_object",
+                    "decoded/ae_recon_cos_centred_object",
                 ],
             ),
             wr.LinePlot(
@@ -868,6 +1070,10 @@ def setup_dyn_workspace_view(
                     "decoded/dec_l2_all",
                     "decoded/dec_l2_moving",
                     "decoded/dec_l2_object",
+                    "decoded/persist_dec_l2_moving",
+                    "decoded/persist_dec_l2_object",
+                    "decoded/ae_recon_dec_l2_moving",
+                    "decoded/ae_recon_dec_l2_object",
                 ],
             ),
             wr.LinePlot(title="backbone_drift", x="epoch", y=["opt/backbone_drift"]),
@@ -875,8 +1081,23 @@ def setup_dyn_workspace_view(
             wr.LinePlot(title="lr", x="global_step", y=["step/lr"]),
         ]
 
+        # End-of-training comparisons are logged as bar charts (`final/<name>`) and one
+        # long-format table (`final/results`) by WandbTracker.log_dyn_final.
+        final_panels: list[Any] = [
+            wr.CustomChart(
+                query={"summaryTable": {"tableKey": f"final/{name}_table"}},
+                chart_name="wandb/bar/v0",
+                chart_fields={"label": "variant", "value": "value"},
+                chart_strings={"title": title},
+            )
+            for name, title, _ in dyn_final_comparisons()
+        ]
+        if hasattr(wr, "WeavePanelSummaryTable"):
+            final_panels.append(wr.WeavePanelSummaryTable(table_name=FINAL_RESULTS_KEY))
+
         sections = [
             ws.Section(name="Overview", panels=overview_panels, is_open=True),
+            ws.Section(name="Final results (best vs baselines)", panels=final_panels, is_open=True),
             ws.Section(name="Horizon Profile & Qualitative PCA Rollout Videos", panels=horizon_panels, is_open=True),
             ws.Section(name="Detailed Diagnostics", panels=diagnostic_panels, is_open=False),
             ws.Section(name="System logs", panels=_system_panels(wr), is_open=False),

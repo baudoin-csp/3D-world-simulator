@@ -170,7 +170,7 @@ experiments/
 - **Future geometry conditioning:** default `pred` (`dyn_100pct`) vs. `gt`
 - **Initialization:** default `init_expand` vs. `scratch`
 - **Object weight $\alpha$:** default `20.0` vs. `1.0`, `5.0`, `50.0`
-- **AR horizon schedule:** default `ar10` (`1,2,4,6,8,10` over 150 epochs)
+- **AR horizon schedule:** default `ar10` (`1,2,4,6,8,10` over 86 epochs)
 - **Decode-time latent re-normalization:** default `off` vs. `on` (`--renorm-feat`)
 
 ### Run Naming & W&B Metadata

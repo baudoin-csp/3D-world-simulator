@@ -242,3 +242,6 @@ release/
 
 # Run results copied from Euler
 results/
+
+# W&B local run files
+wandb/

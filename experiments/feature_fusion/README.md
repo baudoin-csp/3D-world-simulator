@@ -10,7 +10,7 @@ experiments/feature_fusion/
 ├── configs/
 │   ├── defaults/
 │   │   ├── ae.yaml                              # All Stage-1 defaults (never hardcoded in Python)
-│   │   └── dyn.yaml                             # All Stage-2 defaults (150 ep, ar=[1,2,4,6,8,10], alpha=20, lr=8e-5, ...)
+│   │   └── dyn.yaml                             # All Stage-2 defaults (86 ep, ar=[1,2,4,6,8,10], alpha=20, lr=8e-5, ...)
 │   ├── axes/
 │   │   ├── tasks/
 │   │   │   └── droid_cup_bowl.yaml              # Task, dataset subfolder, bounds, splits
@@ -92,7 +92,7 @@ experiments/feature_fusion/
 | `rollout_renorm` | `off` | `renorm_<val>` (`renorm_feedback`, `renorm_decode_only`) |
 | `discount` | `0.95` | `gamma<val>` (e.g. `gamma1`) |
 | `lr_schedule` | `const` | `lr_<val>` (e.g. `lr_cosine`) |
-| `n_epochs` | `150` | `ep<val>` (e.g. `ep100`) |
+| `n_epochs` | `86` | `ep<val>` (e.g. `ep100`) |
 | `base_dyn` | `dyn_100pct` | `basedyn_<val>` |
 | `base_dyn_checkpoint` | `latest.pth` | `basedynckpt_<stem>` |
 

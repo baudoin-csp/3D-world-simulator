@@ -15,7 +15,7 @@
 ## Dynamics Training & Validation
 
 - **Architecture & warm-start:** Frozen geometry/colour dynamics model (`dyn_100pct`, 8 channels) predicts next-frame geometry/colour and feeds it into slot 9 of the separate 16-channel feature dynamics model (`CoarseDynamics3D`). The feature model is warm-started via `--init-expand` (all matching weights copied from `dyn_100pct`; newly added feature slices in `enc0.0`, `lat`, `out` randomly initialized) and trained end-to-end with loss on the 8 feature channels only (`cw = [0..0, 1..1]`). Note that `out[:8]` receives zero *loss* gradient, though decoupled `AdamW(weight_decay=1e-4)` still decays those unused weights (so `out[:8]` is excluded from `opt/backbone_drift`).
-- **Epochs & curriculum:** 150 epochs (`500` batches/epoch, batch size `4` windows drawn without replacement = 2,000 windows/epoch). `max_ar` follows `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (predicted horizon $H = 1 + \text{max\_ar}$ grows from **2 to 11**).
+- **Epochs & curriculum:** 86 epochs (`500` batches/epoch, batch size `4` windows drawn without replacement = 2,000 windows/epoch). `max_ar` follows `1, 2, 4, 6, 8, 10` starting at epochs `0, 10, 20, 30, 40, 50` (predicted horizon $H = 1 + \text{max\_ar}$ grows from **2 to 11**).
 - **Optimisation & noise:** AdamW with constant `lr = 8e-5`, `weight_decay = 1e-4`, `bfloat16` autocast (fp32 loss), gradient norm clip `10.0`.
   - **Training noise:** Each of the 8 history frames gets independent Gaussian noise $\sigma_m \sim \mathcal{U}[0, 0.4]$ (passed as noise conditioning) for the feature model, while frozen `dyn_100pct` reads **clean** geo/col history with conditioning `0.1`. Because `CoarseDynamics3D` takes a single scalar noise level per frame, slot 9 passes conditioning `1.0` even though its 8 geo/col channels are clean predictions from `dyn_100pct` and only the $k$ feature channels hold fresh $\mathcal{N}(0, 1)$ noise.
   - **Validation noise:** History is kept clean, with all 8 history conditioning levels set to `0.1`. Slot 9 feature channels get deterministic $\mathcal{N}(0, 1)$ noise with conditioning `1.0`, using **separate `torch.Generator`s** for `geo` vs. `feat` seeded from `val_seed` so any RNG change in feature evaluation cannot perturb frozen `dyn_100pct`'s rollout.
@@ -94,10 +94,10 @@ Latent MSE alone does not guarantee accurate 768-D VINO features because the Sta
 
 ### E. Baselines & Ceilings
 
-Always anchor dynamics predictions between a **floor** (doing nothing) and a **ceiling** (perfect dynamics). Because these baselines/ceilings are static across epochs, they are **computed once at startup, cached in memory, and re-emitted on every logged epoch payload** where they are overlaid so W&B renders clean horizontal reference lines across epochs 0–150 (full 5-split values are also recorded in `wandb.run.summary` and `horizon_val.json`):
+Always anchor dynamics predictions between a **floor** (doing nothing) and a **ceiling** (perfect dynamics). Because these baselines/ceilings are static across epochs, they are **computed once at startup, cached in memory, and re-emitted on every logged epoch payload** where they are overlaid so W&B renders clean horizontal reference lines across epochs 0–85 (full 5-split values are recorded in `horizon_val.json`, `metrics.jsonl` and the `final/results` W&B table; they are not written to `run.summary`, since they are constants of the dataset, not of the run):
 
-- **Persistence baseline (`latent_mse/persist_{moving,object}`, `decoded/persist_cos_centred_moving`, `decoded/persist_cos_moving`; full splits in `metrics.jsonl` / `run.summary`):** Copies the last observed frame $s_0$ across all $h = 1 \dots 11$, evaluated on the exact same subsets. If the model does not beat `persist` on `/moving` and `/object`, it is doing worse than assuming the scene is frozen.
-- **Autoencoder ceiling (`decoded/ae_recon_cos_centred_moving`, `decoded/ae_recon_cos_moving`; full splits in `run.summary` / `horizon_val.json`):** Decodes the ground-truth encoded latents $z_t$ through the frozen Stage-1 decoder. This is the highest decoded cosine achievable even with *zero* dynamics error.
+- **Persistence baseline (`latent_mse/persist_{moving,object,feat_weighted}`, `horizon/persist_h{1,6,11}_{moving,object}`, `latent_health/persist_cos_{moving,object}`, `decoded/persist_cos_centred_{moving,object}`, `decoded/persist_cos_moving`, `decoded/persist_dec_l2_{moving,object}`; full splits in `metrics.jsonl` / `horizon_val.json`):** Copies the last observed frame $s_0$ across all $h = 1 \dots 11$, evaluated on the exact same subsets. If the model does not beat `persist` on `/moving` and `/object`, it is doing worse than assuming the scene is frozen.
+- **Autoencoder ceiling (`decoded/ae_recon_cos_centred_{moving,object}`, `decoded/ae_recon_cos_moving`, `decoded/ae_recon_dec_l2_{moving,object}`; full splits in `horizon_val.json`):** Decodes the ground-truth encoded latents $z_t$ through the frozen Stage-1 decoder. This is the highest decoded cosine achievable even with *zero* dynamics error.
 - **Mean-feature baseline (`decoded/cos_mean_baseline`):** Predicting constant $u(\mu)$ for every occupied voxel (reference floor for raw `decoded/cos_moving`).
 
 ### F. Overfitting, Backbone Drift & Geometry Sanity
@@ -105,7 +105,7 @@ Always anchor dynamics predictions between a **floor** (doing nothing) and a **c
 - **Apples-to-apples overfitting check (`train_eval/*`, every 5 epochs):** Clean $H = 11$ rollout metrics (`train_eval/feat_weighted`, `train_eval/feat_{moving,object}`, `train_eval/cos_centred_moving` in W&B; full splits in `metrics.jsonl`) on the 64 fixed training windows, plotted directly against `latent_mse/*` and `decoded/*`.
 - **Backbone weight drift `opt/backbone_drift` (every epoch):** Relative L2 distance $\lVert \theta_{\text{backbone}} - \theta_{\text{init}} \rVert_2 / \lVert \theta_{\text{init}} \rVert_2$ of the copied `dyn_100pct` parameters from their `--init-expand` initialization, **excluding the unused `out[:8]` slice** (so decoupled AdamW weight decay on dead outputs does not pollute drift). Monitors whether the constant `lr = 8e-5` is gently adapting the pretrained motion circuits or drifting too aggressively on 153 episodes.
 - **Frozen `dyn_100pct` sanity checks (`val/geo`, `val/col`, `val/geo_last`, `val/col_last`):** Verified every epoch via a programmatic invariance assertion (`abs(val - ep0) < 1e-6`), saved to `metrics.jsonl`, and logged once to `wandb.run.summary` (not plotted as flat epoch curves).
-- **Oracle-geometry upper bound (final `best.pth` eval only):** Runs one validation pass on `best.pth` feeding **ground-truth** next-frame geo/col into slot 9 instead of `dyn_100pct`'s rollout (recorded in `horizon_val.json`), cleanly separating pure feature-dynamics error from upstream `dyn_100pct` geometry drift.
+- **Oracle-geometry upper bound (final `best.pth` eval only):** Normally, slot 9 receives `dyn_100pct`'s predicted next-frame geo/col. After training, one extra validation pass on `best.pth` feeds the **ground-truth** geo/col into slot 9 instead. With perfect geometry, any remaining error comes from the feature dynamics model alone. This is the best score it could reach. The gap to the normal eval is the error added by `dyn_100pct`'s geometry drift. Both results go in `horizon_val.json`.
 
 ---
 
@@ -117,21 +117,31 @@ Log ~45 clean topic-prefixed native scalars using `wandb.define_metric` (`train/
 
 ### W&B Section Order
 1. **Overview** *(open, 8 focused same-scale panels)*
-2. **Horizon Profile & Qualitative PCA Rollout Videos (`horizon_and_rollouts`, open)**
-3. **Detailed Diagnostics** *(collapsed by default, 9 panels)*
-4. **System Logs** *(collapsed by default — explicit W&B built-in hardware metric panels)*
+2. **Final results (best vs baselines)** *(open, 6 bar charts + `final/results` table)*
+3. **Horizon Profile & Qualitative PCA Rollout Videos (`horizon_and_rollouts`, open)**
+4. **Detailed Diagnostics** *(collapsed by default, 9 panels)*
+5. **System Logs** *(collapsed by default — explicit W&B built-in hardware metric panels)*
 
 ### 1. Overview (open)
 | Panel | Lines | X-axis |
 |---|---|---|
 | `train_loss` | `train/loss` | `epoch` |
-| `overfitting_weighted_mse` | `train_eval/feat_weighted`, `latent_mse/feat_weighted` *(checkpoint criterion)* | `epoch` |
+| `overfitting_weighted_mse` | `train_eval/feat_weighted`, `latent_mse/feat_weighted` *(checkpoint criterion)*, `latent_mse/persist_feat_weighted` | `epoch` |
 | `latent_mse_vs_persist` | `latent_mse/moving`, `latent_mse/persist_moving`, `latent_mse/object`, `latent_mse/persist_object` | `epoch` |
-| `horizon_decay_moving` | `horizon/h1_moving`, `horizon/h6_moving`, `horizon/h11_moving` | `epoch` |
-| `horizon_decay_object` | `horizon/h1_object`, `horizon/h6_object`, `horizon/h11_object` | `epoch` |
+| `horizon_decay_moving` | `horizon/h1_moving`, `horizon/h6_moving`, `horizon/h11_moving`, `horizon/persist_h{1,6,11}_moving` | `epoch` |
+| `horizon_decay_object` | `horizon/h1_object`, `horizon/h6_object`, `horizon/h11_object`, `horizon/persist_h{1,6,11}_object` | `epoch` |
 | `decoded_cos_centred_vs_baselines` *(every 5 ep)* | `decoded/cos_centred_moving`, `train_eval/cos_centred_moving`, `decoded/persist_cos_centred_moving`, `decoded/ae_recon_cos_centred_moving` | `epoch` |
-| `latent_direction` | `latent_health/cos_all`, `latent_health/cos_moving`, `latent_health/cos_static`, `latent_health/cos_object` | `epoch` |
+| `latent_direction` | `latent_health/cos_all`, `latent_health/cos_moving`, `latent_health/cos_static`, `latent_health/cos_object`, `latent_health/persist_cos_{moving,object}` | `epoch` |
 | `latent_norm_mean` | `latent_health/norm_h1_moving`, `latent_health/norm_h11_moving`, `latent_health/norm_h11_occupied`, `latent_health/norm_h11_empty` | `epoch` |
+
+### Final results (best vs baselines, open)
+The `best/*` and `baseline/*` summary scalars have no epoch history, so they cannot be line plots. At the end of training they are also logged once as bar charts (`wandb.plot.bar`, one bar per variant) and as one long-format table `final/results` (`metric`, `variant`, `value`). Every line plot with more than one metric has W&B's "Color metrics" option turned on.
+
+| Chart | Bars |
+|---|---|
+| `final/latent_mse_{moving,object}` | `persist`, `pred`, `pred_renorm`, `oracle_geo` |
+| `final/cos_centred_{moving,object}` | `persist`, `pred`, `pred_renorm`, `oracle_geo`, `ae_recon` |
+| `final/{feat_weighted,feat}` | `pred`, `pred_renorm`, `oracle_geo` |
 
 ### 2. Horizon Profile & Qualitative PCA Rollout Videos (`horizon_and_rollouts`, open)
 
@@ -156,11 +166,11 @@ Log ~45 clean topic-prefixed native scalars using `wandb.define_metric` (`train/
 | Panel | Lines | X-axis |
 |---|---|---|
 | `latent_mse_regions` | `latent_mse/feat_weighted`, `latent_mse/feat`, `latent_mse/all`, `latent_mse/moving`, `latent_mse/static`, `latent_mse/object`, `latent_mse/newly_occupied`, `latent_mse/vacated`, `latent_mse/empty_static` | `epoch` |
-| `overfitting_motion` | `train_eval/feat_moving`, `latent_mse/moving`, `train_eval/feat_object`, `latent_mse/object` | `epoch` |
+| `overfitting_motion` | `train_eval/feat_moving`, `latent_mse/moving`, `train_eval/feat_object`, `latent_mse/object`, `latent_mse/persist_{moving,object}` | `epoch` |
 | `decoded_cos_centred_regions` *(every 5 ep)* | `decoded/cos_centred`, `decoded/cos_centred_moving`, `decoded/cos_centred_static`, `decoded/cos_centred_object`, `decoded/cos_centred_newly_occupied`, `decoded/cos_centred_h11_moving` | `epoch` |
-| `decoded_raw_vs_renorm` *(every 5 ep)* | `decoded/cos_centred_moving`, `decoded/cos_centred_renorm_moving`, `decoded/cos_centred_object`, `decoded/cos_centred_renorm_object` | `epoch` |
+| `decoded_raw_vs_renorm` *(every 5 ep)* | `decoded/cos_centred_moving`, `decoded/cos_centred_renorm_moving`, `decoded/cos_centred_object`, `decoded/cos_centred_renorm_object`, `decoded/{persist,ae_recon}_cos_centred_{moving,object}` | `epoch` |
 | `decoded_cos_raw` *(every 5 ep)* | `decoded/cos_moving`, `decoded/persist_cos_moving`, `decoded/ae_recon_cos_moving`, `decoded/cos_mean_baseline` | `epoch` |
-| `decoded_l2` *(every 5 ep)* | `decoded/dec_l2_all`, `decoded/dec_l2_moving`, `decoded/dec_l2_object` | `epoch` |
+| `decoded_l2` *(every 5 ep)* | `decoded/dec_l2_all`, `decoded/dec_l2_moving`, `decoded/dec_l2_object`, `decoded/{persist,ae_recon}_dec_l2_{moving,object}` | `epoch` |
 | `backbone_drift` | `opt/backbone_drift` | `epoch` |
 | `curriculum` | `opt/max_ar` | `epoch` |
 | `lr` | `step/lr` *(logged every 50 steps when schedule varies; once/epoch or omitted for constant baseline)* | `global_step` |
@@ -169,7 +179,7 @@ Log ~45 clean topic-prefixed native scalars using `wandb.define_metric` (`train/
 - Explicit W&B built-in hardware metric panels (`system.gpu.0.gpu`, `system.gpu.0.memoryAllocated`, `system.cpu`, `system.memory`).
 
 ### Summary-Only & Local-Only Metrics (not logged as epoch curves)
-- **`wandb.run.summary` + `metrics.jsonl`:** Frozen `dyn_100pct` sanity checks (`val/geo`, `val/col`, `val/geo_last`, `val/col_last`, asserted invariant each epoch) and full 5-split static `persist` / `ae_recon` reference tables.
+- **`wandb.run.summary` + `metrics.jsonl`:** Frozen `dyn_100pct` sanity checks (`val/geo`, `val/col`, `val/geo_last`, `val/col_last`, asserted invariant each epoch) and the `best/*` scalars of `best.pth` (also drawn as the `final/*` bar charts). Full 5-split static `persist` / `ae_recon` values go to `metrics.jsonl`, `horizon_val.json` and the `final/results` table.
 - **`metrics.jsonl` / `horizon_val.json` only:** `norm_std_{h1,h11}/{occupied,moving,empty}`, `dec_loss/{all,moving,object}`, `horizon/{h1,h6,h11}/all`, `cos_centred_renorm/all`, full region splits for `train_eval`, `decoded/cos`, `persist`, and per-step `h = 1 \dots 11` curves.
 
 ---
@@ -226,7 +236,7 @@ experiments/
     ├── configs/
     │   ├── defaults/                          # Base defaults for every parameter (never hardcoded in Python)
     │   │   ├── ae.yaml                        # Stage 1 defaults
-    │   │   └── dyn.yaml                       # Stage 2 defaults (150 ep, ar=[1,2,4,6,8,10], alpha=20, lr=8e-5, hist_noise=0.4, ...)
+    │   │   └── dyn.yaml                       # Stage 2 defaults (86 ep, ar=[1,2,4,6,8,10], alpha=20, lr=8e-5, hist_noise=0.4, ...)
     │   ├── axes/                              # Reusable building blocks — one file per axis value
     │   │   ├── tasks/
     │   │   │   └── droid_cup_bowl.yaml        # task, dataset subfolder, split/bounds metadata
@@ -273,7 +283,7 @@ experiments/
 - **Future geometry conditioning:** default `pred` (frozen `dyn_100pct`) vs. `gt` (oracle upper bound)
 - **Initialization:** default `init_expand` (warm-start from `dyn_100pct`) vs. `scratch`
 - **Object weight $\alpha$:** default `20.0` vs. `1.0`, `5.0`, `50.0`
-- **AR horizon schedule:** default `ar10` (`1,2,4,6,8,10` at epochs `0,10,20,30,40,50` over 150 epochs) vs. `ar5`, `ar10_slow`, `no_curr`
+- **AR horizon schedule:** default `ar10` (`1,2,4,6,8,10` at epochs `0,10,20,30,40,50` over 86 epochs) vs. `ar5`, `ar10_slow`, `no_curr`
 - **History training noise $\sigma_{\max}$:** default `0.4` (with val conditioning `0.1`) vs. `0.0`, `0.2`, `0.6`
 - **Rollout latent re-normalization:** default `off` vs. `feedback` (re-normalize $\hat z$ to unit norm before feeding back into history) vs. `decode_only`
 - **Discount factor $\gamma$:** default `0.95` vs. `1.0`

@@ -1049,6 +1049,22 @@ def _format_epoch_payload(
         "opt/max_ar": int(max_ar),
     }
 
+    # Static baselines re-emitted every epoch so each chart draws them as flat reference
+    # lines next to the metric they bound (persist = floor, ae_recon = ceiling).
+    pps = baselines["persist"]["per_step"]
+    latent_refs = {
+        "latent_mse/persist_feat_weighted": pm.get("feat_weighted"),
+        "horizon/persist_h1_moving": pps[h1].get("latent_mse/moving"),
+        "horizon/persist_h6_moving": pps[h6].get("latent_mse/moving"),
+        "horizon/persist_h11_moving": pps[h11].get("latent_mse/moving"),
+        "horizon/persist_h1_object": pps[h1].get("latent_mse/object"),
+        "horizon/persist_h6_object": pps[h6].get("latent_mse/object"),
+        "horizon/persist_h11_object": pps[h11].get("latent_mse/object"),
+        "latent_health/persist_cos_moving": pm.get("latent_cos/moving"),
+        "latent_health/persist_cos_object": pm.get("latent_cos/object"),
+    }
+    wandb_payload.update({k: float(v) for k, v in latent_refs.items() if v is not None})
+
     if decoded_this_epoch:
         wandb_payload.update(
             {
@@ -1071,6 +1087,15 @@ def _format_epoch_payload(
                 "decoded/dec_l2_object": float(vm["dec_l2/object"]),
             }
         )
+        decoded_refs = {
+            "decoded/persist_cos_centred_object": pm.get("cos_centred/object"),
+            "decoded/ae_recon_cos_centred_object": am.get("cos_centred/object"),
+            "decoded/persist_dec_l2_moving": pm.get("dec_l2/moving"),
+            "decoded/persist_dec_l2_object": pm.get("dec_l2/object"),
+            "decoded/ae_recon_dec_l2_moving": am.get("dec_l2/moving"),
+            "decoded/ae_recon_dec_l2_object": am.get("dec_l2/object"),
+        }
+        wandb_payload.update({k: float(v) for k, v in decoded_refs.items() if v is not None})
 
     if train_eval_res is not None:
         tem = train_eval_res["mean"]
@@ -1425,7 +1450,7 @@ def run_training(
     lr = float(_get_cfg(cfg, ("lr",), default=8e-5))
     min_lr = float(_get_cfg(cfg, ("min_lr",), default=1e-5))
     weight_decay = float(_get_cfg(cfg, ("weight_decay",), default=1e-4))
-    n_epochs = int(_get_cfg(cfg, ("n_epochs",), default=150))
+    n_epochs = int(_get_cfg(cfg, ("n_epochs",), default=86))
     iters = int(_get_cfg(cfg, ("iters_per_epoch",), ("iters",), default=500))
     warmup_epochs = float(_get_cfg(cfg, ("warmup_epochs",), default=0))
     lr_schedule = str(_get_cfg(cfg, ("lr_schedule",), default="const"))

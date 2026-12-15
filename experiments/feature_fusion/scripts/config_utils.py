@@ -37,7 +37,7 @@ STAGE_2_DEFAULTS: dict[str, Any] = {
     "rollout_renorm": "off",
     "discount": 0.95,
     "lr_schedule": "const",
-    "n_epochs": 150,
+    "n_epochs": 86,
     "base_dyn": "dyn_100pct",
     "base_dyn_checkpoint": "latest.pth",
 }
@@ -227,7 +227,7 @@ def _ablation_tokens_dyn(cfg: dict[str, Any], defaults: dict[str, Any]) -> list[
         tokens.append(f"lr_{lr_sched}")
 
     epochs_val = cfg.get("n_epochs")
-    epochs_def = defaults.get("n_epochs", 150)
+    epochs_def = defaults.get("n_epochs", 86)
     if epochs_val is not None and int(epochs_val) != int(epochs_def):
         tokens.append(f"ep{int(epochs_val)}")
 
