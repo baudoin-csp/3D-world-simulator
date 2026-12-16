@@ -96,7 +96,8 @@ def main():
     pm, ps, c = ck["pos_mean"], ck["pos_std"], ck["args"]
     grid = c["grid"] if "grid" in c else (c["nx"], c["ny"], c["nz"])
     bmin = np.array([c["x_range"][0], c["y_range"][0], c["z_range"][0]], np.float32)
-    bext = np.array([c["x_range"][1], c["y_range"][1], c["z_range"][1]], np.float32) - bmin
+    bmax = np.array([c["x_range"][1], c["y_range"][1], c["z_range"][1]], np.float32)
+    bext = bmax - bmin
     tactile = any(k.startswith("tactile_particle_head.") for k in ck["model_state_dict"])
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -104,8 +105,13 @@ def main():
     if getattr(model, "latent_feat", 0):
         if not a.features_root:
             raise SystemExit("this checkpoint has a feature branch: pass --features-root")
-        pf = PointFeatures(a.features_root, fcfg["model"], fcfg["zoom"], bmin, bmin + bext, grid)
-    ds = AlohaPackedPCDataset(a.packed_dir, n_points=None, use_sor_filter=False)
+        pf = PointFeatures(a.features_root, fcfg["model"], fcfg["zoom"], bmin, bmax, grid)
+    ds = AlohaPackedPCDataset(
+        a.packed_dir,
+        n_points=None,
+        use_sor_filter=pf is not None,
+        point_bounds=np.stack([bmin, bmax]) if pf is not None else None,
+    )
     frames_of = defaultdict(list)
     for gi, (ei, t) in enumerate(ds.index):
         frames_of[ei].append((t, gi))
@@ -171,6 +177,9 @@ def main():
             )
             if fcfg:
                 g.attrs["feature_model"], g.attrs["feature_zoom"] = str(fcfg["model"]), int(fcfg["zoom"])
+            if pf is not None:
+                g.attrs["point_mask"] = "filter_mask" if meta["has_filter"] else "valid_mask"
+                g.attrs["point_bounds"] = ds.point_bounds
         os.replace(tmp, path)
         print(f"{path.name}: {T} frames", flush=True)
 
